@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -95,7 +96,7 @@ public:
 
     [[nodiscard]] int cellWidthPx() const { return m_cellWidthPx; }
     [[nodiscard]] int cellHeightPx() const { return m_cellHeightPx; }
-    [[nodiscard]] uint64_t renderCount() const { return m_renderCount; }
+    [[nodiscard]] uint64_t renderCount() const { return m_renderCount.load(std::memory_order_relaxed); }
 
     [[nodiscard]] QString preeditText() const { return m_preedit.text; }
 
@@ -119,6 +120,7 @@ signals:
 
 protected:
     bool event(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -164,7 +166,7 @@ private:
     bool m_needsContentSync = true;
     bool m_selecting = false;
     bool m_cursorBlinkOn = true;
-    uint64_t m_renderCount = 0;
+    std::atomic<uint64_t> m_renderCount{0};
 
     QTimer m_blinkTimer;
 };

@@ -2,6 +2,7 @@
 
 #include "font/font_engine.h"
 
+#include <QMutex>
 #include <QObject>
 #include <QPointer>
 #include <QQuickWindow>
@@ -30,8 +31,9 @@ namespace khostty::render {
  *  - Shared unit quad vertex buffer
  *  - Shared cell_bg and cell_text QRhiGraphicsPipelines (UsesScissor, premultiplied blend)
  *
- * Flushes ALL dirty-rect atlas uploads & resizes ONCE per frame in
- * QQuickWindow::beforeRenderPassRecording (never inside QSGRenderNode::render()).
+ * Flushes ALL dirty-rect atlas uploads & resizes ONCE per frame from
+ * TerminalRenderNode::prepare() using QSGRenderNode::commandBuffer()
+ * (never inside QSGRenderNode::render()).
  * Releases all GPU resources cleanly on QQuickWindow::sceneGraphInvalidated.
  */
 class WindowRhiContext : public QObject {
@@ -70,7 +72,7 @@ public:
      * Flush ALL pending glyph atlas dirty sub-rect uploads onto `cb` using the
      * already-sized m_atlasTexture. NEVER destroys/replaces m_atlasTexture when
      * attached to a QQuickWindow (preventing dangling SRB texture pointers after prepare()).
-     * MUST be called outside a render pass (beforeRenderPassRecording or before beginPass).
+     * MUST be called outside a render pass (TerminalRenderNode::prepare() or before beginPass).
      */
     void flushAtlas(QRhiCommandBuffer* cb);
 
@@ -88,6 +90,7 @@ public:
 
     [[nodiscard]] bool isReady() const { return m_initialized && m_rhi != nullptr; }
     [[nodiscard]] QRhi* rhi() const { return m_rhi; }
+    [[nodiscard]] QMutex& fontMutex() const { return m_fontMutex; }
     [[nodiscard]] khostty::font::FontEngine& fontEngine() { return m_fontEngine; }
     [[nodiscard]] const khostty::font::FontEngine& fontEngine() const { return m_fontEngine; }
 
@@ -111,7 +114,7 @@ public:
     [[nodiscard]] uint64_t flushCount() const { return m_flushCount; }
 
     /**
-     * Attach beforeRenderPassRecording / sceneGraphInvalidated hooks to a QQuickWindow.
+     * Attach beforeRendering / sceneGraphInvalidated hooks to a QQuickWindow.
      */
     void attachWindow(QQuickWindow* window);
 
@@ -120,7 +123,6 @@ signals:
 
 private:
     void onBeforeRendering();
-    void onBeforeRenderPassRecording();
     void onSceneGraphInvalidated();
     bool createPipelines(QRhiRenderPassDescriptor* rpDesc, int sampleCount);
     bool recreateAtlasTexture(uint16_t w, uint16_t h);
@@ -130,7 +132,9 @@ private:
     int m_sampleCount = 1;
     bool m_initialized = false;
     bool m_quadUploaded = false;
+    bool m_atlasNeedsFullUpload = false;
 
+    mutable QMutex m_fontMutex;
     khostty::font::FontEngine m_fontEngine;
 
     std::unique_ptr<QRhiBuffer> m_unitQuadBuffer;

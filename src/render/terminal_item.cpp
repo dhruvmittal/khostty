@@ -10,8 +10,11 @@
 #include <QInputMethod>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMouseEvent>
+#include <QMutexLocker>
 #include <QQuickWindow>
+#include <QThread>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -40,6 +43,9 @@ TerminalItem::TerminalItem(QQuickItem* parent)
 TerminalItem::~TerminalItem() {
     if (m_dirtyConn) {
         disconnect(m_dirtyConn);
+    }
+    if (m_connectedWindow) {
+        m_connectedWindow->removeEventFilter(this);
     }
     if (m_windowVisConn) {
         disconnect(m_windowVisConn);
@@ -156,7 +162,7 @@ void TerminalItem::setOccluded(bool occluded) {
     }
     m_occluded = occluded;
     emit occludedChanged(occluded);
-    if (!m_occluded && m_needsContentSync) {
+    if (!m_occluded && (m_needsContentSync || m_renderCount.load(std::memory_order_relaxed) == 0)) {
         scheduleRender();
     }
 }
@@ -209,6 +215,9 @@ void TerminalItem::connectWindow(QQuickWindow* w) {
     if (m_connectedWindow == w) {
         return;
     }
+    if (m_connectedWindow) {
+        m_connectedWindow->removeEventFilter(this);
+    }
     if (m_windowVisConn) {
         disconnect(m_windowVisConn);
         m_windowVisConn = {};
@@ -221,8 +230,10 @@ void TerminalItem::connectWindow(QQuickWindow* w) {
     if (!w) {
         return;
     }
+    w->installEventFilter(this);
     m_windowVisConn = connect(w, &QWindow::visibilityChanged, this, [this](QWindow::Visibility vis) {
-        if (vis != QWindow::Minimized && vis != QWindow::Hidden && m_needsContentSync) {
+        if (vis != QWindow::Minimized && vis != QWindow::Hidden &&
+            (m_needsContentSync || m_renderCount.load(std::memory_order_relaxed) == 0)) {
             scheduleRender();
         }
     });
@@ -247,13 +258,20 @@ void TerminalItem::updateTerminalSize() {
     if (window()) {
         auto* ctx = WindowRhiContext::forWindow(window());
         if (ctx) {
-            auto& fe = ctx->fontEngine();
-            fe.setLigaturesEnabled(m_ligaturesEnabled);
-            fe.configure(m_fontFamily, m_fontSize, dpr);
-            const auto& m = fe.metrics();
-            if (m.cellWidthPx != m_cellWidthPx || m.cellHeightPx != m_cellHeightPx) {
-                m_cellWidthPx = m.cellWidthPx;
-                m_cellHeightPx = m.cellHeightPx;
+            bool metricsChanged = false;
+            {
+                QMutexLocker fontLock(&ctx->fontMutex());
+                auto& fe = ctx->fontEngine();
+                fe.setLigaturesEnabled(m_ligaturesEnabled);
+                fe.configure(m_fontFamily, m_fontSize, dpr);
+                const auto& m = fe.metrics();
+                if (m.cellWidthPx != m_cellWidthPx || m.cellHeightPx != m_cellHeightPx) {
+                    m_cellWidthPx = m.cellWidthPx;
+                    m_cellHeightPx = m.cellHeightPx;
+                    metricsChanged = true;
+                }
+            }
+            if (metricsChanged) {
                 emit cellMetricsChanged();
             }
         }
@@ -291,6 +309,7 @@ QSGNode* TerminalItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     if (window()) {
         auto* ctx = WindowRhiContext::forWindow(window());
         if (ctx) {
+            QMutexLocker fontLock(&ctx->fontMutex());
             ctx->fontEngine().setLigaturesEnabled(m_ligaturesEnabled);
             if (ctx->fontEngine().configure(m_fontFamily, m_fontSize, dpr)) {
                 const auto& m = ctx->fontEngine().metrics();
@@ -307,21 +326,48 @@ QSGNode* TerminalItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     node->setCursorBlinkVisible(m_cursorBlinkOn);
     node->setItemFocused(hasActiveFocus());
 
-    // Snapshot render state & rasterize glyphs BEFORE beforeRenderPassRecording fires!
+    // Snapshot render state & rasterize glyphs BEFORE TerminalRenderNode::prepare() flushes atlas!
     node->syncFromSession();
     m_needsContentSync = false;
 
     const QRectF newCursor = node->cursorRectLogical();
-    if (newCursor != m_cursorRectLogical) {
+    const bool cursorChanged = (newCursor != m_cursorRectLogical);
+    if (cursorChanged) {
         m_cursorRectLogical = newCursor;
-        if (auto* im = QGuiApplication::inputMethod()) {
-            im->update(Qt::ImCursorRectangle);
-        }
     }
 
-    ++m_renderCount;
-    emit renderCountChanged();
+    m_renderCount.fetch_add(1, std::memory_order_relaxed);
+    if (QThread::currentThread() == thread()) {
+        if (cursorChanged) {
+            if (auto* im = QGuiApplication::inputMethod()) {
+                im->update(Qt::ImCursorRectangle);
+            }
+        }
+        emit renderCountChanged();
+    } else {
+        QMetaObject::invokeMethod(this, [this, cursorChanged]() {
+            if (cursorChanged) {
+                if (auto* im = QGuiApplication::inputMethod()) {
+                    im->update(Qt::ImCursorRectangle);
+                }
+            }
+            emit renderCountChanged();
+        }, Qt::QueuedConnection);
+    }
     return node;
+}
+
+bool TerminalItem::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_connectedWindow && event) {
+        const auto type = event->type();
+        if (type == QEvent::Expose || type == QEvent::Show) {
+            if (m_connectedWindow->isExposed() &&
+                (m_needsContentSync || m_renderCount.load(std::memory_order_relaxed) == 0)) {
+                scheduleRender();
+            }
+        }
+    }
+    return QQuickItem::eventFilter(watched, event);
 }
 
 bool TerminalItem::event(QEvent* event) {

@@ -1,6 +1,7 @@
 #include "render/window_rhi_context.h"
 #include "render/render_types.h"
 
+#include <QDebug>
 #include <QFile>
 #include <QHash>
 #include <QMutex>
@@ -16,9 +17,14 @@ namespace {
 QShader loadShader(const char* resourcePath) {
     QFile f(QString::fromLatin1(resourcePath));
     if (!f.open(QIODevice::ReadOnly)) {
+        qWarning() << "WindowRhiContext: failed to open shader resource:" << resourcePath;
         return {};
     }
-    return QShader::fromSerialized(f.readAll());
+    const QShader shader = QShader::fromSerialized(f.readAll());
+    if (!shader.isValid()) {
+        qWarning() << "WindowRhiContext: invalid serialized shader:" << resourcePath;
+    }
+    return shader;
 }
 
 QRhiGraphicsPipeline::TargetBlend premultipliedBlend() {
@@ -82,9 +88,6 @@ void WindowRhiContext::attachWindow(QQuickWindow* window) {
     connect(m_window, &QQuickWindow::beforeRendering,
             this, &WindowRhiContext::onBeforeRendering,
             Qt::DirectConnection);
-    connect(m_window, &QQuickWindow::beforeRenderPassRecording,
-            this, &WindowRhiContext::onBeforeRenderPassRecording,
-            Qt::DirectConnection);
     connect(m_window, &QQuickWindow::sceneGraphInvalidated,
             this, &WindowRhiContext::onSceneGraphInvalidated,
             Qt::DirectConnection);
@@ -98,29 +101,18 @@ void WindowRhiContext::onBeforeRendering() {
     prepareAtlasTexture();
 }
 
-void WindowRhiContext::onBeforeRenderPassRecording() {
-    if (!m_window || !m_initialized) {
-        return;
-    }
-    QRhi* rhi = m_window->rhi();
-    if (!rhi) {
-        return;
-    }
-    auto* ri = m_window->rendererInterface();
-    auto* cb = ri ? static_cast<QRhiCommandBuffer*>(
-                        ri->getResource(m_window, QSGRendererInterface::CommandListResource))
-                  : nullptr;
-    if (!cb) {
-        return;
-    }
-    // Upload dirty sub-rects once per frame; never replaces m_atlasTexture here.
-    flushAtlas(cb);
-}
-
 void WindowRhiContext::notifyIfAtlasReset() {
-    const uint64_t rc = m_fontEngine.atlas().resetCount();
-    if (rc != m_lastResetCount) {
-        m_lastResetCount = rc;
+    uint64_t rc = 0;
+    bool changed = false;
+    {
+        QMutexLocker lock(&m_fontMutex);
+        rc = m_fontEngine.atlas().resetCount();
+        if (rc != m_lastResetCount) {
+            m_lastResetCount = rc;
+            changed = true;
+        }
+    }
+    if (changed) {
         emit atlasReset();
     }
 }
@@ -129,13 +121,20 @@ bool WindowRhiContext::prepareAtlasTexture() {
     if (!m_rhi || !m_initialized) {
         return false;
     }
-    const auto& atlas = m_fontEngine.atlas();
+    uint16_t atlasW = 0;
+    uint16_t atlasH = 0;
+    {
+        QMutexLocker lock(&m_fontMutex);
+        const auto& atlas = m_fontEngine.atlas();
+        atlasW = atlas.width();
+        atlasH = atlas.height();
+    }
     const bool sizeMismatch = !m_atlasTexture ||
-                              m_atlasTexture->pixelSize() != QSize(atlas.width(), atlas.height());
+                              m_atlasTexture->pixelSize() != QSize(atlasW, atlasH);
     if (!sizeMismatch) {
         return false;
     }
-    return recreateAtlasTexture(atlas.width(), atlas.height());
+    return recreateAtlasTexture(atlasW, atlasH);
 }
 
 void WindowRhiContext::onSceneGraphInvalidated() {
@@ -164,6 +163,7 @@ bool WindowRhiContext::ensureInitialized(QRhi* rhi, QRhiRenderPassDescriptor* rp
                                             QRhiBuffer::VertexBuffer,
                                             sizeof(kQuadVerts)));
     if (!m_unitQuadBuffer->create()) {
+        qWarning() << "WindowRhiContext: failed to create unit quad buffer";
         releaseGpuResources();
         return false;
     }
@@ -175,17 +175,27 @@ bool WindowRhiContext::ensureInitialized(QRhi* rhi, QRhiRenderPassDescriptor* rp
                                            QRhiSampler::ClampToEdge,
                                            QRhiSampler::ClampToEdge));
     if (!m_atlasSampler->create()) {
+        qWarning() << "WindowRhiContext: failed to create atlas sampler";
         releaseGpuResources();
         return false;
     }
 
-    auto& atlas = m_fontEngine.atlas();
-    if (!recreateAtlasTexture(atlas.width(), atlas.height())) {
+    uint16_t atlasW = 0;
+    uint16_t atlasH = 0;
+    {
+        QMutexLocker lock(&m_fontMutex);
+        const auto& atlas = m_fontEngine.atlas();
+        atlasW = atlas.width();
+        atlasH = atlas.height();
+    }
+    if (!recreateAtlasTexture(atlasW, atlasH)) {
+        qWarning() << "WindowRhiContext: failed to create atlas texture" << atlasW << "x" << atlasH;
         releaseGpuResources();
         return false;
     }
 
     if (!createPipelines(rpDesc, m_sampleCount)) {
+        qWarning() << "WindowRhiContext: failed to create graphics pipelines";
         releaseGpuResources();
         return false;
     }
@@ -200,9 +210,11 @@ bool WindowRhiContext::recreateAtlasTexture(uint16_t w, uint16_t h) {
     }
     m_atlasTexture.reset(m_rhi->newTexture(QRhiTexture::RGBA8, QSize(w, h), 1, {}));
     if (!m_atlasTexture->create()) {
+        qWarning() << "WindowRhiContext: QRhiTexture::create() failed for atlas" << w << "x" << h;
         m_atlasTexture.reset();
         return false;
     }
+    m_atlasNeedsFullUpload = true;
     ++m_gpuAtlasGeneration;
     return true;
 }
@@ -222,6 +234,7 @@ bool WindowRhiContext::createPipelines(QRhiRenderPassDescriptor* rpDesc, int sam
         QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, nullptr),
     });
     if (!m_bgSrbLayout->create()) {
+        qWarning() << "WindowRhiContext: failed to create bg SRB layout";
         return false;
     }
 
@@ -252,6 +265,7 @@ bool WindowRhiContext::createPipelines(QRhiRenderPassDescriptor* rpDesc, int sam
     m_bgPipeline->setShaderResourceBindings(m_bgSrbLayout.get());
     m_bgPipeline->setRenderPassDescriptor(rpDesc);
     if (!m_bgPipeline->create()) {
+        qWarning() << "WindowRhiContext: failed to create bg graphics pipeline";
         return false;
     }
 
@@ -269,6 +283,7 @@ bool WindowRhiContext::createPipelines(QRhiRenderPassDescriptor* rpDesc, int sam
             m_atlasSampler.get()),
     });
     if (!m_textSrbLayout->create()) {
+        qWarning() << "WindowRhiContext: failed to create text SRB layout";
         return false;
     }
 
@@ -301,6 +316,7 @@ bool WindowRhiContext::createPipelines(QRhiRenderPassDescriptor* rpDesc, int sam
     m_textPipeline->setShaderResourceBindings(m_textSrbLayout.get());
     m_textPipeline->setRenderPassDescriptor(rpDesc);
     if (!m_textPipeline->create()) {
+        qWarning() << "WindowRhiContext: failed to create text graphics pipeline";
         return false;
     }
 
@@ -312,25 +328,66 @@ void WindowRhiContext::flushAtlas(QRhiCommandBuffer* cb) {
         return;
     }
 
-    auto& atlas = m_fontEngine.atlas();
     const bool needQuad = !m_quadUploaded && m_unitQuadBuffer;
-    const bool sizeMismatch = !m_atlasTexture ||
-                              m_atlasTexture->pixelSize() != QSize(atlas.width(), atlas.height());
+    uint16_t atlasW = 0;
+    uint16_t atlasH = 0;
+    bool sizeMismatch = false;
+    bool needFull = false;
+    bool hasDirty = false;
+
+    {
+        QMutexLocker lock(&m_fontMutex);
+        auto& atlas = m_fontEngine.atlas();
+        atlasW = atlas.width();
+        atlasH = atlas.height();
+        sizeMismatch = !m_atlasTexture ||
+                       m_atlasTexture->pixelSize() != QSize(atlasW, atlasH);
+        if (!sizeMismatch) {
+            needFull = m_atlasNeedsFullUpload || atlas.needsTextureRecreate() || atlas.needsFullUpload();
+            hasDirty = atlas.hasPendingUploads();
+        }
+    }
+
     if (sizeMismatch) {
         // When window-attached, texture recreation runs in beforeRendering/prepare()
         // BEFORE any node binds m_atlasTexture into its SRB — never destroy it here.
         if (m_window) {
             return;
         }
-        if (!recreateAtlasTexture(atlas.width(), atlas.height())) {
+        if (!recreateAtlasTexture(atlasW, atlasH)) {
             return;
+        }
+        needFull = true;
+    }
+
+    if (!needQuad && !needFull && !hasDirty) {
+        return;
+    }
+
+    QByteArray fullPixels;
+    std::vector<khostty::font::PendingUpload> uploads;
+    {
+        QMutexLocker lock(&m_fontMutex);
+        auto& atlas = m_fontEngine.atlas();
+        atlasW = atlas.width();
+        atlasH = atlas.height();
+        if (m_atlasTexture && m_atlasTexture->pixelSize() == QSize(atlasW, atlasH)) {
+            if (needFull) {
+                fullPixels = atlas.backingPixels();
+                (void)atlas.takePendingUploads();
+                atlas.clearTextureDirtyFlags();
+                m_atlasNeedsFullUpload = false;
+            } else if (hasDirty) {
+                uploads = atlas.takePendingUploads();
+                atlas.clearTextureDirtyFlags();
+            }
+        } else {
+            needFull = false;
+            hasDirty = false;
         }
     }
 
-    const bool needFull = sizeMismatch || atlas.needsTextureRecreate() || atlas.needsFullUpload();
-    const bool hasDirty = atlas.hasPendingUploads();
-
-    if (!needQuad && !needFull && !hasDirty) {
+    if (!needQuad && fullPixels.isEmpty() && uploads.empty()) {
         return;
     }
 
@@ -347,16 +404,12 @@ void WindowRhiContext::flushAtlas(QRhiCommandBuffer* cb) {
         m_quadUploaded = true;
     }
 
-    if (needFull && m_atlasTexture) {
-        const QByteArray& full = atlas.backingPixels();
-        QRhiTextureSubresourceUploadDescription desc(full.constData(), static_cast<quint32>(full.size()));
-        desc.setSourceSize(QSize(atlas.width(), atlas.height()));
+    if (!fullPixels.isEmpty() && m_atlasTexture) {
+        QRhiTextureSubresourceUploadDescription desc(fullPixels.constData(), static_cast<quint32>(fullPixels.size()));
+        desc.setSourceSize(QSize(atlasW, atlasH));
         desc.setDestinationTopLeft(QPoint(0, 0));
         batch->uploadTexture(m_atlasTexture.get(), QRhiTextureUploadDescription({{0, 0, desc}}));
-        (void)atlas.takePendingUploads();
-        atlas.clearTextureDirtyFlags();
-    } else if (hasDirty && m_atlasTexture) {
-        const auto uploads = atlas.takePendingUploads();
+    } else if (!uploads.empty() && m_atlasTexture) {
         for (const auto& u : uploads) {
             if (u.width == 0 || u.height == 0 || u.rgbaPixels.isEmpty()) {
                 continue;
@@ -367,7 +420,6 @@ void WindowRhiContext::flushAtlas(QRhiCommandBuffer* cb) {
             desc.setDestinationTopLeft(QPoint(u.x, u.y));
             batch->uploadTexture(m_atlasTexture.get(), QRhiTextureUploadDescription({{0, 0, desc}}));
         }
-        atlas.clearTextureDirtyFlags();
     }
 
     cb->resourceUpdate(batch);
@@ -385,6 +437,7 @@ void WindowRhiContext::releaseGpuResources() {
     m_rhi = nullptr;
     m_initialized = false;
     m_quadUploaded = false;
+    m_atlasNeedsFullUpload = false;
 }
 
 } // namespace khostty::render

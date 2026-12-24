@@ -12,6 +12,7 @@
 #include <KLocalizedString>
 #include <KSharedConfig>
 #include <QApplication>
+#include <QFile>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickWindow>
@@ -154,6 +155,17 @@ private slots:
         QCOMPARE(ctrl.zoomDelta(), 0.0);
 
         window->close();
+    }
+
+    void testShaderResourcesEmbedded() {
+        for (const char* path : {
+                 ":/khostty/shaders/cell_bg.vert.qsb",
+                 ":/khostty/shaders/cell_bg.frag.qsb",
+                 ":/khostty/shaders/cell_text.vert.qsb",
+                 ":/khostty/shaders/cell_text.frag.qsb",
+             }) {
+            QVERIFY2(QFile::exists(QString::fromLatin1(path)), path);
+        }
     }
 
     void testAllActionTitlesHaveNoMnemonics() {

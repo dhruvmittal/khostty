@@ -10,6 +10,10 @@
 #include <QKeyEvent>
 #include <QMatrix4x4>
 #include <QOffscreenSurface>
+#include <QQuickGraphicsDevice>
+#include <QQuickRenderControl>
+#include <QQuickRenderTarget>
+#include <QQuickWindow>
 #include <QTest>
 #include <QWheelEvent>
 
@@ -347,6 +351,127 @@ private slots:
         // 3. Box-drawing seam check across x=15 -> x=16 on y=40 (zero dark seam!).
         QCOMPARE(qRed(boxLeft), 255);
         QCOMPARE(qRed(boxRight), 255);
+    }
+
+    void quickWindowTerminalItemRendersPixels() {
+        auto rhi = createHeadlessRhi();
+        if (!rhi) {
+            QSKIP("No headless Vulkan/lavapipe or OpenGLES2/llvmpipe driver available in sandbox");
+        }
+        if (!rhi->isFeatureSupported(QRhi::Instancing)) {
+            QSKIP("Headless QRhi backend does not support instanced drawing");
+        }
+
+        const QSize rtSize(160, 80);
+        std::unique_ptr<QRhiTexture> colorTex(
+            rhi->newTexture(QRhiTexture::RGBA8, rtSize, 1,
+                            QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        QVERIFY(colorTex->create());
+
+        std::unique_ptr<QRhiRenderBuffer> dsBuf(
+            rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, rtSize, 1));
+        QVERIFY(dsBuf->create());
+
+        QRhiTextureRenderTargetDescription rtDesc(QRhiColorAttachment(colorTex.get()));
+        rtDesc.setDepthStencilBuffer(dsBuf.get());
+        std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget(rtDesc));
+        std::unique_ptr<QRhiRenderPassDescriptor> rpDesc(rt->newCompatibleRenderPassDescriptor());
+        rt->setRenderPassDescriptor(rpDesc.get());
+        QVERIFY(rt->create());
+
+        QImage img;
+        uint64_t flushCount = 0;
+        uint64_t renderCount = 0;
+
+        {
+            const auto api = (rhi->backend() == QRhi::Vulkan)
+                                 ? QSGRendererInterface::Vulkan
+                                 : QSGRendererInterface::OpenGL;
+            QQuickWindow::setSceneGraphBackend(QStringLiteral("rhi"));
+            QQuickWindow::setGraphicsApi(api);
+            QQuickRenderControl rc;
+            QQuickWindow window(&rc);
+            window.setColor(Qt::transparent);
+            window.setGraphicsDevice(QQuickGraphicsDevice::fromRhi(rhi.get()));
+            window.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(rt.get()));
+            window.resize(rtSize);
+            window.show();
+            QCoreApplication::processEvents();
+
+            QVERIFY(rc.initialize());
+
+            TerminalItem item(window.contentItem());
+            item.setPosition(QPointF(0, 0));
+            item.setSize(QSizeF(rtSize.width(), rtSize.height()));
+            item.setDefaultBackground(QColor(30, 50, 70));
+            item.setDefaultForeground(QColor(250, 250, 250));
+            item.setCursorColor(QColor(250, 250, 250));
+            item.setBackgroundOpacity(1.0);
+            item.setFontSize(11.0);
+
+            auto* rawT = new NullTransport();
+            auto session = khostty::vt::TerminalSession::create(
+                std::unique_ptr<khostty::vt::ITerminalTransport>(rawT), 40, 10, 9, 18);
+            session->setDefaultColors({250, 250, 250}, {30, 50, 70}, {250, 250, 250});
+            session->processVtBytes("HELLO WORLD\r\n");
+            item.setSession(session);
+            item.setFocus(true);
+
+            // Drive a full Qt Quick RenderControl frame through the window-attached path.
+            rc.polishItems();
+            rc.beginFrame();
+            rc.sync();
+            rc.render();
+            rc.endFrame();
+
+            auto* ctx = WindowRhiContext::forWindow(&window);
+            QVERIFY(ctx != nullptr);
+            flushCount = ctx->flushCount();
+            renderCount = item.renderCount();
+
+            QRhiCommandBuffer* cb = nullptr;
+            rhi->beginOffscreenFrame(&cb);
+            QRhiReadbackResult rb;
+            auto* readBatch = rhi->nextResourceUpdateBatch();
+            readBatch->readBackTexture({colorTex.get()}, &rb);
+            cb->resourceUpdate(readBatch);
+            rhi->endOffscreenFrame();
+
+            QCOMPARE(rb.pixelSize, rtSize);
+            QVERIFY(!rb.data.isEmpty());
+            img = QImage(reinterpret_cast<const uchar*>(rb.data.constData()),
+                         rtSize.width(), rtSize.height(), QImage::Format_RGBA8888).copy();
+            if (rhi->isYUpInFramebuffer()) {
+                img = img.flipped();
+            }
+
+            window.close();
+        }
+
+        QVERIFY2(flushCount >= 1, qPrintable(QStringLiteral("Expected flushCount >= 1, got %1").arg(flushCount)));
+        QVERIFY2(renderCount >= 1, qPrintable(QStringLiteral("Expected renderCount >= 1, got %1").arg(renderCount)));
+
+        // Background pixel in empty bottom-right area must match rgb(30, 50, 70) alpha 255.
+        const QRgb bgPx = img.pixel(rtSize.width() - 8, rtSize.height() - 8);
+        QVERIFY2(qAlpha(bgPx) == 255 &&
+                     std::abs(qRed(bgPx) - 30) <= 3 &&
+                     std::abs(qGreen(bgPx) - 50) <= 3 &&
+                     std::abs(qBlue(bgPx) - 70) <= 3,
+                 qPrintable(QStringLiteral("bgPx=(%1,%2,%3,%4) expected ~(30,50,70,255)")
+                                .arg(qRed(bgPx)).arg(qGreen(bgPx)).arg(qBlue(bgPx)).arg(qAlpha(bgPx))));
+
+        // At least some pixels in the top row band must be bright foreground glyph pixels.
+        int brightPixels = 0;
+        for (int y = 0; y < 32; ++y) {
+            for (int x = 0; x < rtSize.width(); ++x) {
+                const QRgb px = img.pixel(x, y);
+                if (qRed(px) > 180 && qGreen(px) > 180 && qBlue(px) > 180 && qAlpha(px) == 255) {
+                    ++brightPixels;
+                }
+            }
+        }
+        QVERIFY2(brightPixels >= 10,
+                 qPrintable(QStringLiteral("Expected >= 10 bright glyph pixels in top band, got %1").arg(brightPixels)));
     }
 };
 

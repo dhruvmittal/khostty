@@ -18,6 +18,7 @@ Item {
                                           ? (controller.config.showWorklaneScrollbar && colCount > 1)
                                           : false
 
+    Component.onCompleted: syncViewportSize()
     onWidthChanged: syncViewportSize()
     onHeightChanged: syncViewportSize()
     onWorklaneModelChanged: {

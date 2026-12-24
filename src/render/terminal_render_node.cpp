@@ -1,6 +1,7 @@
 #include "render/terminal_render_node.h"
 #include "render/window_rhi_context.h"
 
+#include <QMutexLocker>
 #include <QVarLengthArray>
 
 #include <algorithm>
@@ -131,7 +132,8 @@ QSGRenderNode::StateFlags TerminalRenderNode::changedStates() const {
 
 QSGRenderNode::RenderingFlags TerminalRenderNode::flags() const {
     // Never claim OpaqueRendering when background or item opacity < 1.
-    return BoundedRectRendering | DepthAwareRendering;
+    // Pipelines disable depth testing so composite strictly in QML painter order.
+    return BoundedRectRendering | NoExternalRendering;
 }
 
 QRectF TerminalRenderNode::rect() const {
@@ -165,6 +167,8 @@ void TerminalRenderNode::buildInstancesFromRenderState(GhosttyRenderState rs,
     m_bgInstances.clear();
     m_textInstances.clear();
 
+    // Lock order: m_renderStateMutex (held by caller) -> m_fontMutex (never reverse).
+    QMutexLocker fontLock(&m_ctx->fontMutex());
     auto& fe = m_ctx->fontEngine();
     const auto& metrics = fe.metrics();
     const float cellW = static_cast<float>(std::max(1, metrics.cellWidthPx));
@@ -524,11 +528,9 @@ void TerminalRenderNode::prepare() {
     // Ensure m_atlasTexture matches CPU GlyphAtlas dimensions BEFORE ensureSrbs() binds it.
     m_ctx->prepareAtlasTexture();
 
-    // Only flush inside prepare() in standalone (non-window-attached) rendering;
-    // window-attached contexts flush ALL dirty sub-rects once per frame in beforeRenderPassRecording.
-    if (!m_window && (m_ctx->fontEngine().atlas().hasPendingUploads() || m_ctx->fontEngine().atlas().needsTextureRecreate())) {
-        m_ctx->flushAtlas(cb);
-    }
+    // Flush unit quad & dirty atlas sub-rects once per frame outside any render pass
+    // using the real QRhiCommandBuffer* returned by QSGRenderNode::commandBuffer().
+    m_ctx->flushAtlas(cb);
 
     ensureNodeBuffers();
     ensureSrbs();
@@ -544,9 +546,9 @@ void TerminalRenderNode::prepare() {
     }
     std::memcpy(u.mvp, mvp.constData(), sizeof(u.mvp));
 
-    const auto& atlas = m_ctx->fontEngine().atlas();
-    u.atlasSize[0] = static_cast<float>(atlas.width());
-    u.atlasSize[1] = static_cast<float>(atlas.height());
+    const QSize atlasSize = m_ctx->atlasTexture() ? m_ctx->atlasTexture()->pixelSize() : QSize(1024, 1024);
+    u.atlasSize[0] = static_cast<float>(atlasSize.width());
+    u.atlasSize[1] = static_cast<float>(atlasSize.height());
 
     const QPointF sceneOrigin = model ? model->map(QPointF(0.0, 0.0)) : QPointF(0.0, 0.0);
     const QPointF delta = snapOriginDeltaPx(sceneOrigin, m_dpr);
