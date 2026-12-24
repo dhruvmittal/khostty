@@ -91,21 +91,32 @@ void main() {
     }
 
     // UNORM sRGB round-trip: sRGB -> linear -> WCAG min_contrast ->
-    // true linear-light blend -> linear -> sRGB -> premultiplied alpha.
+    // Ghostty linear-corrected perceptual alpha -> linear -> sRGB -> premultiplied alpha.
     vec3 fgLin = srgbToLinear(vFgColor.rgb);
     vec3 bgLin = srgbToLinear(vBgColor.rgb);
     fgLin = applyMinContrast(fgLin, bgLin, uMinContrast);
 
+    float fgL = relativeLuminance(fgLin);
+    float bgL = relativeLuminance(bgLin);
+    float blendA = a;
+    if (abs(fgL - bgL) > 0.0001) {
+        float fgSrgbL = linearToSrgb(vec3(fgL)).x;
+        float bgSrgbL = linearToSrgb(vec3(bgL)).x;
+        float targetSrgbL = mix(bgSrgbL, fgSrgbL, a);
+        float targetLinL = srgbToLinear(vec3(targetSrgbL)).x;
+        blendA = clamp((targetLinL - bgL) / (fgL - bgL), 0.0, 1.0);
+    }
+
     if (vBgColor.a * opacity >= 0.999) {
-        // Opaque cell background: blend in linear light, convert back to sRGB for
-        // Qt Quick's UNORM swapchain, and output solid alpha = 1.0 so KWin blur
-        // NEVER bleeds through text.
-        vec3 outSrgb = linearToSrgb(mix(bgLin, fgLin, a));
+        // Opaque cell background: blend in linear light with perceptual correction,
+        // convert back to sRGB for Qt Quick's UNORM swapchain, and output solid
+        // alpha = 1.0 so KWin blur NEVER bleeds through text.
+        vec3 outSrgb = linearToSrgb(mix(bgLin, fgLin, blendA));
         fragColor = vec4(outSrgb, 1.0);
     } else {
         // Translucent terminal background: output premultiplied sRGB glyph color
         // with blend factor One / OneMinusSrcAlpha so solid glyph strokes achieve dst.a = 1.0.
         vec3 outSrgb = linearToSrgb(fgLin);
-        fragColor = vec4(outSrgb * a, a);
+        fragColor = vec4(outSrgb * blendA, blendA);
     }
 }

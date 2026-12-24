@@ -72,6 +72,164 @@ void drawDiagonal(std::vector<uint8_t>& buf, int w, int h, int thickness, bool s
     }
 }
 
+float distToSegment(float px, float py, float x0, float y0, float x1, float y1) {
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float lenSq = dx * dx + dy * dy;
+    if (lenSq <= 1e-6f) {
+        return std::hypot(px - x0, py - y0);
+    }
+    const float t = std::clamp(((px - x0) * dx + (py - y0) * dy) / lenSq, 0.0f, 1.0f);
+    return std::hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+}
+
+bool rasterizePowerline(uint32_t cp, int w, int h, int thickness, std::vector<uint8_t>& buf) {
+    const float fw = static_cast<float>(w);
+    const float fh = static_cast<float>(h);
+    const float halfT = std::max(0.6f, static_cast<float>(thickness) * 0.55f);
+    constexpr int kSub = 4;
+    constexpr float kInvSub2 = 1.0f / static_cast<float>(kSub * kSub);
+
+    const auto sampleFilled = [&](auto&& inside) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int hits = 0;
+                for (int sy = 0; sy < kSub; ++sy) {
+                    const float fy = (static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) / kSub) / fh;
+                    for (int sx = 0; sx < kSub; ++sx) {
+                        const float fx = (static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) / kSub) / fw;
+                        if (inside(fx, fy)) {
+                            ++hits;
+                        }
+                    }
+                }
+                buf[static_cast<size_t>(y) * w + x] =
+                    static_cast<uint8_t>(std::lround(static_cast<float>(hits) * kInvSub2 * 255.0f));
+            }
+        }
+    };
+
+    const auto sampleStroke = [&](auto&& distPxFn) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float cov = 0.0f;
+                for (int sy = 0; sy < kSub; ++sy) {
+                    const float py = static_cast<float>(y) + (static_cast<float>(sy) + 0.5f) / kSub;
+                    for (int sx = 0; sx < kSub; ++sx) {
+                        const float px = static_cast<float>(x) + (static_cast<float>(sx) + 0.5f) / kSub;
+                        if (distPxFn(px, py) <= halfT) {
+                            cov += kInvSub2;
+                        }
+                    }
+                }
+                buf[static_cast<size_t>(y) * w + x] =
+                    static_cast<uint8_t>(std::lround(std::clamp(cov, 0.0f, 1.0f) * 255.0f));
+            }
+        }
+    };
+
+    const float halfH = fh * 0.5f;
+    switch (cp) {
+    case 0xE0B0: // Solid right-pointing triangle
+        sampleFilled([](float fx, float fy) {
+            return fx <= 1.0f - std::fabs(2.0f * fy - 1.0f);
+        });
+        // Guarantee flush solid left edge (zero seam with preceding segment).
+        for (int y = 0; y < h; ++y) {
+            buf[static_cast<size_t>(y) * w + 0] = 255;
+        }
+        return true;
+    case 0xE0B1: // Thin right-pointing chevron
+        sampleStroke([&](float px, float py) {
+            return std::min(distToSegment(px, py, 0.0f, 0.0f, fw, halfH),
+                            distToSegment(px, py, fw, halfH, 0.0f, fh));
+        });
+        return true;
+    case 0xE0B2: // Solid left-pointing triangle
+        sampleFilled([](float fx, float fy) {
+            return fx >= std::fabs(2.0f * fy - 1.0f);
+        });
+        // Guarantee flush solid right edge (zero seam with following segment).
+        for (int y = 0; y < h; ++y) {
+            buf[static_cast<size_t>(y) * w + (w - 1)] = 255;
+        }
+        return true;
+    case 0xE0B3: // Thin left-pointing chevron
+        sampleStroke([&](float px, float py) {
+            return std::min(distToSegment(px, py, fw, 0.0f, 0.0f, halfH),
+                            distToSegment(px, py, 0.0f, halfH, fw, fh));
+        });
+        return true;
+    case 0xE0B4: // Solid right half-ellipse
+        sampleFilled([](float fx, float fy) {
+            const float ny = 2.0f * fy - 1.0f;
+            return (fx * fx + ny * ny) <= 1.0f;
+        });
+        return true;
+    case 0xE0B5: // Thin right half-ellipse outline
+        sampleStroke([&](float px, float py) {
+            const float nx = px / fw;
+            const float ny = (py / fh) * 2.0f - 1.0f;
+            const float r = std::hypot(nx, ny);
+            if (r <= 1e-5f) {
+                return std::min(fw, halfH);
+            }
+            const float gx = nx / fw;
+            const float gy = ny / halfH;
+            const float gradLen = std::max(1e-5f, std::hypot(gx, gy));
+            return std::fabs(r * r - 1.0f) / (2.0f * gradLen);
+        });
+        return true;
+    case 0xE0B6: // Solid left half-ellipse
+        sampleFilled([](float fx, float fy) {
+            const float nx = 1.0f - fx;
+            const float ny = 2.0f * fy - 1.0f;
+            return (nx * nx + ny * ny) <= 1.0f;
+        });
+        return true;
+    case 0xE0B7: // Thin left half-ellipse outline
+        sampleStroke([&](float px, float py) {
+            const float nx = 1.0f - (px / fw);
+            const float ny = (py / fh) * 2.0f - 1.0f;
+            const float r = std::hypot(nx, ny);
+            if (r <= 1e-5f) {
+                return std::min(fw, halfH);
+            }
+            const float gx = nx / fw;
+            const float gy = ny / halfH;
+            const float gradLen = std::max(1e-5f, std::hypot(gx, gy));
+            return std::fabs(r * r - 1.0f) / (2.0f * gradLen);
+        });
+        return true;
+    case 0xE0B8: // Solid lower-left diagonal triangle
+        sampleFilled([](float fx, float fy) { return fx <= fy; });
+        return true;
+    case 0xE0B9: // Thin backslash diagonal
+        drawDiagonal(buf, w, h, thickness, false);
+        return true;
+    case 0xE0BA: // Solid lower-right diagonal triangle
+        sampleFilled([](float fx, float fy) { return (1.0f - fx) <= fy; });
+        return true;
+    case 0xE0BB: // Thin slash diagonal
+        drawDiagonal(buf, w, h, thickness, true);
+        return true;
+    case 0xE0BC: // Solid upper-left diagonal triangle
+        sampleFilled([](float fx, float fy) { return fx <= (1.0f - fy); });
+        return true;
+    case 0xE0BD: // Thin slash diagonal
+        drawDiagonal(buf, w, h, thickness, true);
+        return true;
+    case 0xE0BE: // Solid upper-right diagonal triangle
+        sampleFilled([](float fx, float fy) { return (1.0f - fx) <= (1.0f - fy); });
+        return true;
+    case 0xE0BF: // Thin backslash diagonal
+        drawDiagonal(buf, w, h, thickness, false);
+        return true;
+    default:
+        return false;
+    }
+}
+
 void drawArcCorner(std::vector<uint8_t>& buf, int w, int h, int thickness, int cornerType) {
     // cornerType: 0 = down-right (U+256D), 1 = down-left (U+256E), 2 = up-left (U+256F), 3 = up-right (U+2570)
     const int cx = w / 2;
@@ -324,6 +482,11 @@ bool SpriteRenderer::rasterize(uint32_t cp,
     const int cy = h / 2;
 
     outAlpha.assign(static_cast<size_t>(w) * h, 0);
+
+    // Powerline separators U+E0B0..U+E0BF
+    if (cp >= 0xE0B0u && cp <= 0xE0BFu) {
+        return rasterizePowerline(cp, w, h, t, outAlpha);
+    }
 
     // Block elements U+2580..U+259F
     if (cp >= 0x2580u && cp <= 0x259Fu) {

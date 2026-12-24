@@ -27,6 +27,19 @@
 
     checks = forAllSystems (system: pkgs: let
       khostty = self.packages.${system}.khostty;
+      bundledFonts = pkgs.runCommand "khostty-bundled-fonts" {} ''
+        mkdir -p "$out"
+        for f in Regular Bold Italic BoldItalic; do
+          src="$(find "${pkgs.jetbrains-mono}/share/fonts" -name "JetBrainsMono-''${f}.ttf" | head -n 1)"
+          if [ -n "$src" ]; then
+            ln -s "$src" "$out/"
+          fi
+        done
+        sym="$(find "${pkgs.nerd-fonts.symbols-only}/share/fonts" -name "SymbolsNerdFontMono-Regular.ttf" | head -n 1)"
+        if [ -n "$sym" ]; then
+          ln -s "$sym" "$out/"
+        fi
+      '';
     in {
       khostty-tests = khostty.overrideAttrs (old: {
         pname = "khostty-tests";
@@ -38,14 +51,32 @@
           export XDG_RUNTIME_DIR="$TMPDIR"
           export QT_QPA_PLATFORM=offscreen
           export QT_QUICK_CONTROLS_STYLE=Basic
+          export KHOSTTY_BUNDLED_FONTS_DIR="${bundledFonts}"
           ctest --output-on-failure
           runHook postCheck
         '';
       });
     });
 
-    devShells = forAllSystems (system: pkgs: {
+    devShells = forAllSystems (system: pkgs: let
+      bundledFonts = pkgs.runCommand "khostty-bundled-fonts" {} ''
+        mkdir -p "$out"
+        for f in Regular Bold Italic BoldItalic; do
+          src="$(find "${pkgs.jetbrains-mono}/share/fonts" -name "JetBrainsMono-''${f}.ttf" | head -n 1)"
+          if [ -n "$src" ]; then
+            ln -s "$src" "$out/"
+          fi
+        done
+        sym="$(find "${pkgs.nerd-fonts.symbols-only}/share/fonts" -name "SymbolsNerdFontMono-Regular.ttf" | head -n 1)"
+        if [ -n "$sym" ]; then
+          ln -s "$sym" "$out/"
+        fi
+      '';
+    in {
       default = pkgs.mkShell {
+        shellHook = ''
+          export KHOSTTY_BUNDLED_FONTS_DIR="${bundledFonts}"
+        '';
         nativeBuildInputs = [
           pkgs.cmake
           pkgs.ninja

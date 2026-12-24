@@ -93,10 +93,16 @@ public:
      */
     [[nodiscard]] size_t loadedFaceCount() const { return m_faces.size(); }
 
+    /**
+     * Exposed for testing: returns resolved fallback font family name for a codepoint.
+     */
+    [[nodiscard]] QString resolvedFallbackFamily(uint32_t cp, FontStyle style = FontStyle::Regular);
+
 private:
     struct LoadedFace {
         uint64_t fontId = 0;
         QString filePath;
+        QString familyName;
         int faceIndex = 0;
         FT_Face ftFace = nullptr;
         hb_font_t* hbFont = nullptr;
@@ -117,8 +123,9 @@ private:
     };
 
     LoadedFace* resolvePrimaryFace(FontStyle style);
+    LoadedFace* resolveNerdFallbackFace(uint32_t cp, FontStyle style);
     LoadedFace* resolveFallbackFace(uint32_t cp, FontStyle style, bool preferColor, bool preferText);
-    LoadedFace* loadFaceFromFile(const QString& path, int faceIndex, const FcHintSettings& hint);
+    LoadedFace* loadFaceFromFile(const QString& path, int faceIndex, const FcHintSettings& hint, const QString& familyName = {});
     void applyFaceSize(LoadedFace& face);
     void ensureAsciiTable(LoadedFace& face);
     void computeMetrics();

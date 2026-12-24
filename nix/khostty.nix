@@ -8,6 +8,8 @@
   fontconfig,
   freetype,
   harfbuzz,
+  jetbrains-mono,
+  nerd-fonts,
   libghostty-vt,
 }:
 stdenv.mkDerivation (finalAttrs: {
@@ -50,6 +52,21 @@ stdenv.mkDerivation (finalAttrs: {
     harfbuzz
     libghostty-vt
   ];
+
+  postInstall = ''
+    fontDir="$out/share/khostty/fonts"
+    mkdir -p "$fontDir"
+    for f in Regular Bold Italic BoldItalic; do
+      src="$(find "${jetbrains-mono}/share/fonts" -name "JetBrainsMono-''${f}.ttf" | head -n 1)"
+      if [ -n "$src" ]; then
+        cp -L "$src" "$fontDir/"
+      fi
+    done
+    sym="$(find "${nerd-fonts.symbols-only}/share/fonts" -name "SymbolsNerdFontMono-Regular.ttf" | head -n 1)"
+    if [ -n "$sym" ]; then
+      cp -L "$sym" "$fontDir/"
+    fi
+  '';
 
   meta = {
     description = "A native KDE Plasma 6 terminal emulator powered by libghostty-vt";

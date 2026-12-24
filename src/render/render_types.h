@@ -65,6 +65,25 @@ inline float wcagContrast(float l1, float l2) noexcept {
     return (hi + 0.05f) / (lo + 0.05f);
 }
 
+inline float linearCorrectedAlpha(float fgR, float fgG, float fgB,
+                                  float bgR, float bgG, float bgB,
+                                  float a) noexcept {
+    const float fgL = relativeLuminance(srgbChannelToLinear(fgR),
+                                        srgbChannelToLinear(fgG),
+                                        srgbChannelToLinear(fgB));
+    const float bgL = relativeLuminance(srgbChannelToLinear(bgR),
+                                        srgbChannelToLinear(bgG),
+                                        srgbChannelToLinear(bgB));
+    if (std::fabs(fgL - bgL) <= 0.0001f) {
+        return a;
+    }
+    const float fgSrgbL = linearChannelToSrgb(fgL);
+    const float bgSrgbL = linearChannelToSrgb(bgL);
+    const float targetSrgbL = bgSrgbL + (fgSrgbL - bgSrgbL) * a;
+    const float targetLinL = srgbChannelToLinear(targetSrgbL);
+    return std::clamp((targetLinL - bgL) / (fgL - bgL), 0.0f, 1.0f);
+}
+
 inline void colorToArray(const QColor& c, float out[4], float alphaOverride = -1.0f) noexcept {
     out[0] = static_cast<float>(c.redF());
     out[1] = static_cast<float>(c.greenF());

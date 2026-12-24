@@ -236,6 +236,115 @@ private slots:
         winB.configure(QStringLiteral("monospace"), 16.0, 2.0);
         QVERIFY(winA.metrics().cellHeightPx < winB.metrics().cellHeightPx);
     }
+
+    void proceduralPowerlineCoverage() {
+        const int w = 11;
+        const int h = 23;
+        std::vector<uint8_t> alpha;
+
+        for (uint32_t cp = 0xE0B0u; cp <= 0xE0BFu; ++cp) {
+            QVERIFY2(SpriteRenderer::isSpriteCodepoint(cp),
+                     qPrintable(QStringLiteral("Powerline U+%1 not recognized as sprite").arg(cp, 4, 16, QLatin1Char('0'))));
+            QVERIFY2(SpriteRenderer::rasterize(cp, w, h, 1, alpha),
+                     qPrintable(QStringLiteral("Missing Powerline sprite U+%1").arg(cp, 4, 16, QLatin1Char('0'))));
+            QCOMPARE(alpha.size(), static_cast<size_t>(w * h));
+            bool anyLit = false;
+            for (uint8_t v : alpha) {
+                if (v > 0) {
+                    anyLit = true;
+                    break;
+                }
+            }
+            QVERIFY2(anyLit, qPrintable(QStringLiteral("Empty Powerline sprite U+%1").arg(cp, 4, 16, QLatin1Char('0'))));
+        }
+
+        // U+E0B0 solid right triangle: entire left edge x=0 must be solid 255 (zero seam).
+        QVERIFY(SpriteRenderer::rasterize(0xE0B0u, w, h, 1, alpha));
+        for (int y = 0; y < h; ++y) {
+            QCOMPARE(alpha[static_cast<size_t>(y) * w + 0], uint8_t(255));
+        }
+
+        // U+E0B2 solid left triangle: entire right edge x=w-1 must be solid 255 (zero seam).
+        QVERIFY(SpriteRenderer::rasterize(0xE0B2u, w, h, 1, alpha));
+        for (int y = 0; y < h; ++y) {
+            QCOMPARE(alpha[static_cast<size_t>(y) * w + (w - 1)], uint8_t(255));
+        }
+    }
+
+    void starshipNerdFontFallbackAndTwoCellSizing() {
+        const uint32_t starshipIcons[] = {0xF313u, 0xF43Au, 0xF432u};
+
+        for (const QString& primary : {QStringLiteral("Hack"), QStringLiteral("JetBrains Mono")}) {
+            FontEngine engine;
+            engine.configure(primary, 14.0, 1.0);
+            for (uint32_t cp : starshipIcons) {
+                const QString fam = engine.resolvedFallbackFamily(cp);
+                QVERIFY2(!fam.contains(QStringLiteral("DejaVu"), Qt::CaseInsensitive),
+                         qPrintable(QStringLiteral("Primary '%1' U+%2 hijacked by '%3'")
+                                        .arg(primary)
+                                        .arg(cp, 4, 16, QLatin1Char('0'))
+                                        .arg(fam)));
+                QVERIFY2(fam.contains(QStringLiteral("Nerd Font"), Qt::CaseInsensitive),
+                         qPrintable(QStringLiteral("Primary '%1' U+%2 resolved to non-Nerd font '%3'")
+                                        .arg(primary)
+                                        .arg(cp, 4, 16, QLatin1Char('0'))
+                                        .arg(fam)));
+            }
+        }
+
+        // Verify 2-cell expansion when followed by same-bg space vs 1-cell constraint before 'x'.
+        FontEngine engine;
+        engine.configure(QStringLiteral("JetBrains Mono"), 14.0, 1.0);
+        const float cellW = static_cast<float>(engine.metrics().cellWidthPx);
+        const float cellH = static_cast<float>(engine.metrics().cellHeightPx);
+        const QColor bg(46, 52, 64);
+
+        // Followed by same-background space -> 2-cell icon budget (> cellW, <= 2*cellW).
+        CellInput iconCell{};
+        iconCell.col = 0;
+        iconCell.spanCells = 1;
+        iconCell.runKey = 1;
+        iconCell.fgColor = Qt::white;
+        iconCell.bgColor = bg;
+        iconCell.codepoints.append(0xF313u);
+
+        CellInput spaceCell{};
+        spaceCell.col = 1;
+        spaceCell.spanCells = 1;
+        spaceCell.runKey = 2;
+        spaceCell.fgColor = Qt::white;
+        spaceCell.bgColor = bg;
+        spaceCell.codepoints.append(' ');
+
+        std::vector<ShapedGlyph> wideGlyphs;
+        engine.shapeRow(0, {iconCell, spaceCell}, wideGlyphs);
+        QCOMPARE(wideGlyphs.size(), size_t(1));
+        QVERIFY2(wideGlyphs[0].widthPx > cellW,
+                 qPrintable(QStringLiteral("Expected 2-cell icon widthPx > %1, got %2")
+                                .arg(cellW)
+                                .arg(wideGlyphs[0].widthPx)));
+        QVERIFY(wideGlyphs[0].widthPx <= 2.0f * cellW);
+        QVERIFY(wideGlyphs[0].heightPx <= cellH);
+
+        // Followed by non-space 'x' -> constrained strictly to 1 cell.
+        CellInput xCell{};
+        xCell.col = 1;
+        xCell.spanCells = 1;
+        xCell.runKey = 2;
+        xCell.fgColor = Qt::white;
+        xCell.bgColor = bg;
+        xCell.codepoints.append('x');
+
+        std::vector<ShapedGlyph> narrowGlyphs;
+        engine.shapeRow(0, {iconCell, xCell}, narrowGlyphs);
+        QVERIFY(narrowGlyphs.size() >= 1);
+        QCOMPARE(narrowGlyphs[0].cellCol, uint16_t(0));
+        QVERIFY2(narrowGlyphs[0].widthPx <= cellW,
+                 qPrintable(QStringLiteral("Expected 1-cell icon widthPx <= %1, got %2")
+                                .arg(cellW)
+                                .arg(narrowGlyphs[0].widthPx)));
+        QVERIFY(narrowGlyphs[0].heightPx <= cellH);
+    }
 };
 
 QTEST_MAIN(TestFontEngine)

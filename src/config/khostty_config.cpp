@@ -402,8 +402,11 @@ void KhosttyConfig::clearAllColorOverrides() {
 }
 
 QString KhosttyConfig::resolvedFontFamily() const {
-  if (!m_useSystemFixedFont && !m_fontFamily.trimmed().isEmpty()) {
-    return m_fontFamily.trimmed();
+  if (!m_useSystemFixedFont) {
+    if (!m_fontFamily.trimmed().isEmpty()) {
+      return m_fontFamily.trimmed();
+    }
+    return QStringLiteral("JetBrains Mono");
   }
   return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
 }

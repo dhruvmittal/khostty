@@ -1,11 +1,16 @@
 #include "font/font_engine.h"
 #include "font/sprite_renderer.h"
 
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontInfo>
 #include <QGlyphRun>
 #include <QImage>
 #include <QPainter>
+#include <QSet>
+#include <QStandardPaths>
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -13,6 +18,7 @@
 #include FT_DRIVER_H
 #include FT_GLYPH_H
 #include FT_MODULE_H
+#include FT_OUTLINE_H
 
 #include <fontconfig/fontconfig.h>
 #include <hb-ft.h>
@@ -112,6 +118,50 @@ void detectVariationMode(const QVarLengthArray<uint32_t, 8>& cps, bool& preferTe
     }
 }
 
+QString extractPatternFamily(FcPattern* pattern) {
+    if (!pattern) {
+        return {};
+    }
+    FcChar8* fam = nullptr;
+    if (FcPatternGetString(pattern, FC_FAMILY, 0, &fam) == FcResultMatch && fam) {
+        return QString::fromUtf8(reinterpret_cast<const char*>(fam));
+    }
+    return {};
+}
+
+void registerBundledFonts(FcConfig* fcConfig) {
+    if (!fcConfig) {
+        return;
+    }
+    QStringList candidates;
+    const QString envDirs = qEnvironmentVariable("KHOSTTY_BUNDLED_FONTS_DIR");
+    if (!envDirs.isEmpty()) {
+        candidates.append(envDirs.split(QLatin1Char(':'), Qt::SkipEmptyParts));
+    }
+    if (QCoreApplication::instance()) {
+        candidates.append(QCoreApplication::applicationDirPath() + QStringLiteral("/../share/khostty/fonts"));
+    }
+    candidates.append(QStandardPaths::locateAll(
+        QStandardPaths::GenericDataLocation,
+        QStringLiteral("khostty/fonts"),
+        QStandardPaths::LocateDirectory));
+
+    QSet<QString> seen;
+    for (const QString& rawDir : candidates) {
+        const QFileInfo fi(rawDir);
+        if (!fi.exists() || !fi.isDir()) {
+            continue;
+        }
+        const QString canon = fi.canonicalFilePath();
+        if (canon.isEmpty() || seen.contains(canon)) {
+            continue;
+        }
+        seen.insert(canon);
+        const QByteArray bytes = canon.toUtf8();
+        FcConfigAppFontAddDir(fcConfig, reinterpret_cast<const FcChar8*>(bytes.constData()));
+    }
+}
+
 } // namespace
 
 FontEngine::FontEngine() {
@@ -123,6 +173,7 @@ FontEngine::FontEngine() {
         FT_Property_Set(m_ftLibrary, "autofitter", "no-stem-darkening", &noStemDarkening);
     }
     m_fcConfig = FcInitLoadConfigAndFonts();
+    registerBundledFonts(m_fcConfig);
     m_hbBuffer = hb_buffer_create();
 }
 
@@ -238,7 +289,8 @@ uint32_t FontEngine::asciiGlyphId(FontStyle style, char ch) const {
 
 FontEngine::LoadedFace* FontEngine::loadFaceFromFile(const QString& path,
                                                      int faceIndex,
-                                                     const FcHintSettings& hint) {
+                                                     const FcHintSettings& hint,
+                                                     const QString& familyName) {
     if (!m_ftLibrary || path.isEmpty()) {
         return nullptr;
     }
@@ -256,6 +308,9 @@ FontEngine::LoadedFace* FontEngine::loadFaceFromFile(const QString& path,
     auto face = std::make_unique<LoadedFace>();
     face->fontId = m_nextFontId++;
     face->filePath = path;
+    face->familyName = familyName.isEmpty()
+                           ? QString::fromUtf8(ftFace->family_name ? ftFace->family_name : "")
+                           : familyName;
     face->faceIndex = faceIndex;
     face->ftFace = ftFace;
     face->hint = hint;
@@ -358,10 +413,132 @@ FontEngine::LoadedFace* FontEngine::resolvePrimaryFace(FontStyle style) {
         FcPatternGetInteger(match, FC_INDEX, 0, &index);
         loaded = loadFaceFromFile(QString::fromUtf8(reinterpret_cast<const char*>(file)),
                                   index,
-                                  extractHintSettings(match));
+                                  extractHintSettings(match),
+                                  extractPatternFamily(match));
     }
     FcPatternDestroy(match);
     return loaded;
+}
+
+QString FontEngine::resolvedFallbackFamily(uint32_t cp, FontStyle style) {
+    LoadedFace* face = resolveFallbackFace(cp, style, false, false);
+    return face ? face->familyName : QString();
+}
+
+FontEngine::LoadedFace* FontEngine::resolveNerdFallbackFace(uint32_t cp, FontStyle style) {
+    if (!m_fcConfig) {
+        return nullptr;
+    }
+    const bool bold = (style == FontStyle::Bold || style == FontStyle::BoldItalic);
+    const bool italic = (style == FontStyle::Italic || style == FontStyle::BoldItalic);
+
+    // 1. Prefer bundled / installed Symbols Nerd Font Mono, then Symbols Nerd Font.
+    for (const char* preferred : {"Symbols Nerd Font Mono", "Symbols Nerd Font"}) {
+        FcPattern* pat = FcPatternCreate();
+        FcCharSet* cs = FcCharSetCreate();
+        FcCharSetAddChar(cs, cp);
+        FcPatternAddCharSet(pat, FC_CHARSET, cs);
+        FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(preferred));
+        FcPatternAddDouble(pat, FC_SIZE, m_pointSize);
+        FcPatternAddInteger(pat, FC_WEIGHT, bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR);
+        FcPatternAddInteger(pat, FC_SLANT, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
+
+        FcConfigSubstitute(m_fcConfig, pat, FcMatchPattern);
+        FcDefaultSubstitute(pat);
+
+        FcResult result = FcResultMatch;
+        FcPattern* match = FcFontMatch(m_fcConfig, pat, &result);
+        FcCharSetDestroy(cs);
+        FcPatternDestroy(pat);
+        if (!match) {
+            continue;
+        }
+
+        const QString matchedFamily = extractPatternFamily(match);
+        FcChar8* file = nullptr;
+        int index = 0;
+        LoadedFace* candidate = nullptr;
+        if (matchedFamily.contains(QStringLiteral("Symbols Nerd Font"), Qt::CaseInsensitive) &&
+            FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
+            FcPatternGetInteger(match, FC_INDEX, 0, &index);
+            candidate = loadFaceFromFile(QString::fromUtf8(reinterpret_cast<const char*>(file)),
+                                         index,
+                                         extractHintSettings(match),
+                                         matchedFamily);
+        }
+        FcPatternDestroy(match);
+        if (candidate && FT_Get_Char_Index(candidate->ftFace, cp) != 0) {
+            return candidate;
+        }
+    }
+
+    // 2. Scan Fontconfig sort results for any installed Nerd Font covering cp
+    //    (prefer Mono/Symbols variants first).
+    FcPattern* pat = FcPatternCreate();
+    FcCharSet* cs = FcCharSetCreate();
+    FcCharSetAddChar(cs, cp);
+    FcPatternAddCharSet(pat, FC_CHARSET, cs);
+    FcPatternAddDouble(pat, FC_SIZE, m_pointSize);
+    FcPatternAddInteger(pat, FC_SPACING, FC_MONO);
+    FcPatternAddInteger(pat, FC_WEIGHT, bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR);
+    FcPatternAddInteger(pat, FC_SLANT, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
+
+    FcConfigSubstitute(m_fcConfig, pat, FcMatchPattern);
+    FcDefaultSubstitute(pat);
+
+    FcResult result = FcResultMatch;
+    FcFontSet* fs = FcFontSort(m_fcConfig, pat, FcTrue, nullptr, &result);
+    if (fs) {
+        LoadedFace* secondaryNerd = nullptr;
+        for (int j = 0; j < fs->nfont; ++j) {
+            FcPattern* fontPat = fs->fonts[j];
+            const QString fam = extractPatternFamily(fontPat);
+            if (!fam.contains(QStringLiteral("Nerd Font"), Qt::CaseInsensitive)) {
+                continue;
+            }
+            FcCharSet* fontCs = nullptr;
+            if (FcPatternGetCharSet(fontPat, FC_CHARSET, 0, &fontCs) != FcResultMatch ||
+                !fontCs || !FcCharSetHasChar(fontCs, cp)) {
+                continue;
+            }
+            FcPattern* prepared = FcFontRenderPrepare(m_fcConfig, pat, fontPat);
+            FcChar8* file = nullptr;
+            int index = 0;
+            LoadedFace* candidate = nullptr;
+            if (prepared && FcPatternGetString(prepared, FC_FILE, 0, &file) == FcResultMatch && file) {
+                FcPatternGetInteger(prepared, FC_INDEX, 0, &index);
+                candidate = loadFaceFromFile(QString::fromUtf8(reinterpret_cast<const char*>(file)),
+                                             index,
+                                             extractHintSettings(prepared),
+                                             extractPatternFamily(prepared));
+            }
+            if (prepared) {
+                FcPatternDestroy(prepared);
+            }
+            if (!candidate || FT_Get_Char_Index(candidate->ftFace, cp) == 0) {
+                continue;
+            }
+            if (fam.contains(QStringLiteral("Mono"), Qt::CaseInsensitive) ||
+                fam.contains(QStringLiteral("Symbols"), Qt::CaseInsensitive)) {
+                FcFontSetDestroy(fs);
+                FcCharSetDestroy(cs);
+                FcPatternDestroy(pat);
+                return candidate;
+            }
+            if (!secondaryNerd) {
+                secondaryNerd = candidate;
+            }
+        }
+        FcFontSetDestroy(fs);
+        if (secondaryNerd) {
+            FcCharSetDestroy(cs);
+            FcPatternDestroy(pat);
+            return secondaryNerd;
+        }
+    }
+    FcCharSetDestroy(cs);
+    FcPatternDestroy(pat);
+    return nullptr;
 }
 
 FontEngine::LoadedFace* FontEngine::resolveFallbackFace(uint32_t cp,
@@ -374,12 +551,15 @@ FontEngine::LoadedFace* FontEngine::resolveFallbackFace(uint32_t cp,
         return it.value();
     }
 
-    // Check primary face first unless caller explicitly requested color emoji fallback
+    // Check primary face first unless caller explicitly requested color emoji fallback,
+    // or this is a PUA icon on a non-Nerd primary font (prevents DejaVu Sans or other
+    // non-Nerd fonts from hijacking Starship / Nerd Font icons like U+F43A, U+F432).
     LoadedFace* primary = m_primaryFaces[static_cast<size_t>(style)];
     if (!primary) {
         primary = m_primaryFaces[0];
     }
-    if (primary && !preferColor) {
+    const bool primaryIsNerd = primary && primary->familyName.contains(QStringLiteral("Nerd Font"), Qt::CaseInsensitive);
+    if (primary && !preferColor && (!isPuaCodepoint(cp) || primaryIsNerd)) {
         const uint32_t gid = FT_Get_Char_Index(primary->ftFace, cp);
         if (gid != 0 && (!preferText || !primary->isColor)) {
             m_fallbackCache.insert(cacheKey, primary);
@@ -390,6 +570,14 @@ FontEngine::LoadedFace* FontEngine::resolveFallbackFace(uint32_t cp,
     if (!m_fcConfig) {
         m_fallbackCache.insert(cacheKey, primary);
         return primary;
+    }
+
+    // Prioritize Nerd Font faces for PUA icons.
+    if (isPuaCodepoint(cp) && !preferColor) {
+        if (LoadedFace* nerd = resolveNerdFallbackFace(cp, style)) {
+            m_fallbackCache.insert(cacheKey, nerd);
+            return nerd;
+        }
     }
 
     FcPattern* pat = FcPatternCreate();
@@ -405,6 +593,9 @@ FontEngine::LoadedFace* FontEngine::resolveFallbackFace(uint32_t cp,
 
     if (preferColor) {
         FcPatternAddBool(pat, FC_COLOR, FcTrue);
+    } else if (isPuaCodepoint(cp)) {
+        FcPatternAddInteger(pat, FC_SPACING, FC_MONO);
+        FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>("monospace"));
     } else if (preferText) {
         FcPatternAddBool(pat, FC_COLOR, FcFalse);
         const QByteArray famBytes = m_family.toUtf8();
@@ -430,7 +621,8 @@ FontEngine::LoadedFace* FontEngine::resolveFallbackFace(uint32_t cp,
             FcPatternGetInteger(match, FC_INDEX, 0, &index);
             LoadedFace* candidate = loadFaceFromFile(QString::fromUtf8(reinterpret_cast<const char*>(file)),
                                                      index,
-                                                     extractHintSettings(match));
+                                                     extractHintSettings(match),
+                                                     extractPatternFamily(match));
             if (candidate && FT_Get_Char_Index(candidate->ftFace, cp) != 0) {
                 loaded = candidate;
             }
@@ -670,9 +862,37 @@ AtlasRegion FontEngine::ensureGlyphRasterized(LoadedFace& face,
         }
     }
 
-    const FT_Int32 loadFlags = loadFlagsForFace(face, forceColor);
+    FT_Int32 loadFlags = loadFlagsForFace(face, forceColor);
+    const bool vectorScalePua = isPua && !forceColor && FT_IS_SCALABLE(face.ftFace);
+    if (vectorScalePua) {
+        loadFlags |= FT_LOAD_NO_BITMAP;
+    }
     if (FT_Load_Glyph(face.ftFace, glyphId, loadFlags) != 0) {
         return {};
+    }
+
+    // Crisp vector outline scaling for Nerd Font / PUA icons (avoids blurry bitmap downscale).
+    bool puaVectorScaled = false;
+    if (vectorScalePua && face.ftFace->glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
+        FT_BBox cbox{};
+        FT_Outline_Get_CBox(&face.ftFace->glyph->outline, &cbox);
+        const float bw = static_cast<float>(cbox.xMax - cbox.xMin) / 64.0f;
+        const float bh = static_cast<float>(cbox.yMax - cbox.yMin) / 64.0f;
+        const float targetW = (spanCells >= 2) ? std::max(1.0f, static_cast<float>(maxW) - 2.0f)
+                                               : static_cast<float>(maxW);
+        const float targetH = std::max(1.0f, static_cast<float>(maxH) * 0.90f);
+        if (bw > 0.0f && bh > 0.0f) {
+            float scale = std::min(targetW / bw, targetH / bh);
+            if (bw <= static_cast<float>(maxW) && bh <= static_cast<float>(maxH)) {
+                scale = std::min(scale, 1.5f);
+            }
+            if (std::fabs(scale - 1.0f) > 0.02f) {
+                const FT_Fixed fixedScale = static_cast<FT_Fixed>(std::lround(scale * 65536.0f));
+                FT_Matrix mat{fixedScale, 0, 0, fixedScale};
+                FT_Outline_Transform(&face.ftFace->glyph->outline, &mat);
+            }
+            puaVectorScaled = true;
+        }
     }
 
     const FT_Render_Mode renderMode = face.hint.antialias ? FT_RENDER_MODE_NORMAL : FT_RENDER_MODE_MONO;
@@ -768,7 +988,8 @@ AtlasRegion FontEngine::ensureGlyphRasterized(LoadedFace& face,
                                        alpha.data());
     }
 
-    // Constrain oversized PUA / Nerd-Font glyphs to spanCells * cellW_px x cellH_px.
+    // Constrain oversized PUA / Nerd-Font glyphs to spanCells * cellW_px x cellH_px
+    // (fallback if non-scalable or rounding overflowed by 1px).
     if (isPua && (w > maxW || h > maxH)) {
         float scaledW = static_cast<float>(w);
         float scaledH = static_cast<float>(h);
@@ -793,6 +1014,17 @@ AtlasRegion FontEngine::ensureGlyphRasterized(LoadedFace& face,
                                        cx,
                                        cy,
                                        dstAlpha.data());
+    }
+
+    if (puaVectorScaled) {
+        const int16_t cx = static_cast<int16_t>((maxW - w) / 2);
+        const int16_t cy = static_cast<int16_t>(m_metrics.baselinePx - (maxH - h) / 2);
+        return m_atlas.insertGrayscale(key,
+                                       static_cast<uint16_t>(w),
+                                       static_cast<uint16_t>(h),
+                                       cx,
+                                       cy,
+                                       alpha.data());
     }
 
     return m_atlas.insertGrayscale(key,
@@ -867,6 +1099,7 @@ void FontEngine::shapeRow(int rowY,
         const size_t runStart = i;
         bool allPureAscii = true;
         bool anyLigatureTrigger = false;
+        const bool runIsPua = isPuaCodepoint(firstCp);
         const bool runHasPrimaryFace = (runFace == m_primaryFaces[static_cast<size_t>(c.fontStyle)]);
 
         while (i < cells.size()) {
@@ -881,6 +1114,11 @@ void FontEngine::shapeRow(int rowY,
                 break;
             }
             if (cur.codepoints.size() == 1 && SpriteRenderer::isSpriteCodepoint(cur.codepoints[0])) {
+                break;
+            }
+            // Isolate PUA icons into single-cell runs so Ghostty's 2-cell-when-followed-by-space
+            // rule and crisp vector centering never collide with adjacent glyphs.
+            if (i > runStart && (runIsPua || isPuaCodepoint(cur.codepoints[0]))) {
                 break;
             }
             if (i > runStart) {
@@ -962,10 +1200,32 @@ void FontEngine::shapeRow(int rowY,
                 continue;
             }
             const bool isColorGlyph = runFace->isColor && !preferText;
+            const bool isPuaGlyph = isPuaCodepoint(primaryCp);
+
+            // Ghostty 2-cell rule: let a 1-cell Nerd Font / PUA icon expand across 2 cells
+            // when the cell immediately to its right is empty or a same-background space.
+            uint8_t effectiveSpan = clusterCell.spanCells;
+            if (isPuaGlyph && effectiveSpan == 1) {
+                const size_t nextIdx = runStart + relIdx + 1;
+                if (nextIdx >= cells.size()) {
+                    effectiveSpan = 2;
+                } else {
+                    const CellInput& next = cells[nextIdx];
+                    const bool gapRight = (next.col > clusterCell.col + 1);
+                    const bool spaceSameBg = (next.col == clusterCell.col + 1) &&
+                                             next.codepoints.size() == 1 &&
+                                             next.codepoints[0] == ' ' &&
+                                             next.bgColor == clusterCell.bgColor;
+                    if (gapRight || spaceSameBg) {
+                        effectiveSpan = 2;
+                    }
+                }
+            }
+
             const AtlasRegion region = ensureGlyphRasterized(*runFace,
                                                              infos[g].codepoint,
                                                              primaryCp,
-                                                             clusterCell.spanCells,
+                                                             effectiveSpan,
                                                              isColorGlyph || preferColor);
             if (!region.valid || region.w == 0 || region.h == 0) {
                 continue;
@@ -976,21 +1236,21 @@ void FontEngine::shapeRow(int rowY,
             const float yOff = static_cast<float>(positions[g].y_offset) / 64.0f;
 
             // Keep glyphs cleanly snapped on their cell column (or run anchor for ligatures).
-            float drawX = (isPuaCodepoint(primaryCp) || runFace->isColor)
+            float drawX = (isPuaGlyph || runFace->isColor)
                               ? (cellBaseX + static_cast<float>(region.bearingX))
                               : (cellBaseX + xOff + static_cast<float>(region.bearingX));
             float drawY = yOrigin + baseline - yOff - static_cast<float>(region.bearingY);
             float drawW = static_cast<float>(region.w);
             float drawH = static_cast<float>(region.h);
 
-            // Safety clamp for oversized PUA glyphs in case bearing pushed them outside cell span.
-            if (isPuaCodepoint(primaryCp)) {
-                const float maxSpanW = cellW * static_cast<float>(clusterCell.spanCells);
+            // Center PUA glyphs on exact integer pixels within their effective cell span.
+            if (isPuaGlyph) {
+                const float maxSpanW = cellW * static_cast<float>(effectiveSpan);
                 if (drawW > maxSpanW || drawH > cellH) {
                     constrainRect(drawW, drawH, maxSpanW, cellH, drawW, drawH);
                 }
-                drawX = cellBaseX + (maxSpanW - drawW) * 0.5f;
-                drawY = yOrigin + (cellH - drawH) * 0.5f;
+                drawX = cellBaseX + std::floor((maxSpanW - drawW) * 0.5f);
+                drawY = yOrigin + std::floor((cellH - drawH) * 0.5f);
             } else {
                 Q_UNUSED(runStartX);
             }
