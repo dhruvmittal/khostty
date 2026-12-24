@@ -1,0 +1,354 @@
+#include "render/key_map.h"
+#include "render/render_types.h"
+#include "render/terminal_item.h"
+#include "render/terminal_render_node.h"
+#include "render/window_rhi_context.h"
+
+#include <QColor>
+#include <QFile>
+#include <QImage>
+#include <QKeyEvent>
+#include <QMatrix4x4>
+#include <QOffscreenSurface>
+#include <QTest>
+#include <QWheelEvent>
+
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <rhi/qrhi.h>
+
+using namespace khostty::render;
+
+namespace {
+
+class NullTransport : public khostty::vt::ITerminalTransport {
+public:
+    bool write(QByteArrayView data) override {
+        written.append(data.constData(), data.size());
+        return true;
+    }
+    void resize(uint16_t cols, uint16_t rows, uint32_t wPx, uint32_t hPx) override {
+        lastCols = cols;
+        lastRows = rows;
+        lastWPx = wPx;
+        lastHPx = hPx;
+        ++resizeCount;
+    }
+    pid_t foregroundPid() const override { return -1; }
+    bool hasForegroundProcess() const override { return false; }
+    bool isPasswordPrompt() const override { return false; }
+    void close() override {}
+    void setDataCallback(DataCallback) override {}
+    void setExitCallback(ExitCallback) override {}
+
+    QByteArray written;
+    uint16_t lastCols = 0;
+    uint16_t lastRows = 0;
+    uint32_t lastWPx = 0;
+    uint32_t lastHPx = 0;
+    int resizeCount = 0;
+};
+
+std::unique_ptr<QRhi> createHeadlessRhi() {
+#if QT_CONFIG(vulkan)
+    if (qEnvironmentVariableIsEmpty("VK_ICD_FILENAMES")) {
+        const QString lvp = QStringLiteral("/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json");
+        if (QFile::exists(lvp)) {
+            qputenv("VK_ICD_FILENAMES", lvp.toUtf8());
+        }
+    }
+    {
+        static QVulkanInstance vkInst;
+        static bool vkCreated = false;
+        if (!vkCreated) {
+            vkInst.setLayers({});
+            vkCreated = vkInst.create();
+        }
+        if (vkCreated) {
+            QRhiVulkanInitParams params{};
+            params.inst = &vkInst;
+            std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::Vulkan, &params));
+            if (rhi) {
+                return rhi;
+            }
+        }
+    }
+#endif
+    {
+        QSurfaceFormat fmt;
+        fmt.setVersion(3, 3);
+        fmt.setProfile(QSurfaceFormat::CoreProfile);
+        fmt.setRenderableType(QSurfaceFormat::OpenGL);
+        QRhiGles2InitParams params{};
+        params.format = fmt;
+        params.fallbackSurface = QRhiGles2InitParams::newFallbackSurface(fmt);
+        std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::OpenGLES2, &params));
+        if (rhi && rhi->isFeatureSupported(QRhi::Instancing)) {
+            return rhi;
+        }
+    }
+    {
+        QRhiGles2InitParams params{};
+        params.fallbackSurface = QRhiGles2InitParams::newFallbackSurface();
+        std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::OpenGLES2, &params));
+        if (rhi) {
+            return rhi;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+class TestRhiRender : public QObject {
+    Q_OBJECT
+
+private slots:
+    void originSnappingAndKeyMap() {
+        // Fractional DPR origin snapping places grid on exact integer physical pixels.
+        const QPointF delta = TerminalRenderNode::snapOriginDeltaPx(QPointF(10.3, 20.7), 1.5);
+        // 10.3 * 1.5 = 15.45 -> snap 15 -> delta -0.45
+        // 20.7 * 1.5 = 31.05 -> snap 31 -> delta -0.05
+        QVERIFY(std::fabs(delta.x() - (-0.45)) < 1e-4);
+        QVERIFY(std::fabs(delta.y() - (-0.05)) < 1e-4);
+
+        // Evdev key mapping (nativeScanCode = evdev + 8)
+        QCOMPARE(evdevToGhosttyKey(30), GHOSTTY_KEY_A);
+        QCOMPARE(evdevToGhosttyKey(1), GHOSTTY_KEY_ESCAPE);
+        QCOMPARE(evdevToGhosttyKey(15), GHOSTTY_KEY_TAB);
+        QCOMPARE(evdevToGhosttyKey(68), GHOSTTY_KEY_F10);
+        QCOMPARE(qtKeyToGhosttyKey(Qt::Key_Backtab), GHOSTTY_KEY_TAB);
+
+        // Strip C0 controls from UTF-8 text.
+        QCOMPARE(sanitizeKeyUtf8(QStringLiteral("\x03hello\x7f!")), QStringLiteral("hello!"));
+
+        // Shift consumed when producing uppercase text.
+        QKeyEvent shiftA(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier, QStringLiteral("A"));
+        const GhosttyMods mods = qtModsToGhosttyMods(shiftA.modifiers());
+        QVERIFY((mods & GHOSTTY_MODS_SHIFT) != 0);
+        QVERIFY((computeConsumedMods(&shiftA, mods) & GHOSTTY_MODS_SHIFT) != 0);
+    }
+
+    void shortcutOverrideAndWheelGating() {
+        TerminalItem item;
+        item.setShortcutPredicate([](int key, Qt::KeyboardModifiers mods) {
+            return key == Qt::Key_P && mods == (Qt::ControlModifier | Qt::ShiftModifier);
+        });
+
+        // Terminal-owned keys MUST be accepted by ShortcutOverride.
+        for (auto pair : {
+                 QPair{Qt::Key_Tab, Qt::KeyboardModifiers{Qt::NoModifier}},
+                 QPair{Qt::Key_Backtab, Qt::KeyboardModifiers{Qt::ShiftModifier}},
+                 QPair{Qt::Key_F, Qt::KeyboardModifiers{Qt::AltModifier}},
+                 QPair{Qt::Key_F10, Qt::KeyboardModifiers{Qt::NoModifier}},
+                 QPair{Qt::Key_C, Qt::KeyboardModifiers{Qt::ControlModifier}},
+                 QPair{Qt::Key_Escape, Qt::KeyboardModifiers{Qt::NoModifier}},
+             }) {
+            QKeyEvent ov(QEvent::ShortcutOverride, pair.first, pair.second);
+            ov.ignore();
+            QCoreApplication::sendEvent(&item, &ov);
+            QVERIFY2(ov.isAccepted(), qPrintable(QStringLiteral("Key %1 was not intercepted!").arg(pair.first)));
+        }
+
+        // Exact shortcutPredicate match MUST NOT be accepted (yields to host ActionRegistry).
+        QKeyEvent pal(QEvent::ShortcutOverride, Qt::Key_P, Qt::ControlModifier | Qt::ShiftModifier);
+        pal.ignore();
+        QCoreApplication::sendEvent(&item, &pal);
+        QVERIFY(!pal.isAccepted());
+
+        // Horizontal wheel and Shift|Alt+Wheel MUST be ignored so parent Flickable pans Worklanes.
+        auto* rawT = new NullTransport();
+        auto session = khostty::vt::TerminalSession::create(std::unique_ptr<khostty::vt::ITerminalTransport>(rawT));
+        item.setSession(session);
+
+        QWheelEvent hWheel(QPointF(20, 20), QPointF(20, 20), QPoint(120, 0), QPoint(120, 0),
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        hWheel.accept();
+        QCoreApplication::sendEvent(&item, &hWheel);
+        QVERIFY(!hWheel.isAccepted());
+
+        QWheelEvent shiftWheel(QPointF(20, 20), QPointF(20, 20), QPoint(0, 120), QPoint(0, 120),
+                               Qt::NoButton, Qt::ShiftModifier, Qt::NoScrollPhase, false);
+        shiftWheel.accept();
+        QCoreApplication::sendEvent(&item, &shiftWheel);
+        QVERIFY(!shiftWheel.isAccepted());
+
+        // 0x0 resize suppression
+        const int beforeResize = rawT->resizeCount;
+        item.setSize(QSizeF(0, 0));
+        QCOMPARE(rawT->resizeCount, beforeResize);
+
+        // Occluded idle render count == 0
+        item.setOccluded(true);
+        QCOMPARE(item.renderCount(), uint64_t(0));
+    }
+
+    void headlessRhiBlendBlurAndBoxDrawing() {
+        auto rhi = createHeadlessRhi();
+        if (!rhi) {
+            QSKIP("No headless Vulkan/lavapipe or OpenGLES2/llvmpipe driver available in sandbox");
+        }
+        if (!rhi->isFeatureSupported(QRhi::Instancing)) {
+            QSKIP("Headless QRhi backend does not support instanced drawing");
+        }
+
+        const QSize rtSize(64, 64);
+        std::unique_ptr<QRhiTexture> colorTex(
+            rhi->newTexture(QRhiTexture::RGBA8, rtSize, 1, QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        QVERIFY(colorTex->create());
+        std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget({colorTex.get()}));
+        std::unique_ptr<QRhiRenderPassDescriptor> rpDesc(rt->newCompatibleRenderPassDescriptor());
+        rt->setRenderPassDescriptor(rpDesc.get());
+        QVERIFY(rt->create());
+
+        WindowRhiContext ctx;
+        QVERIFY(ctx.ensureInitialized(rhi.get(), rpDesc.get(), 1));
+
+        // Insert a test 50% coverage grayscale glyph (16x16), a 100% solid glyph (16x16),
+        // and a horizontal box-drawing sprite across 2 adjacent cells.
+        auto& atlas = ctx.fontEngine().atlas();
+        const std::vector<uint8_t> halfAlpha(16 * 16, 128);
+        const std::vector<uint8_t> fullAlpha(16 * 16, 255);
+        const auto regHalf = atlas.insertGrayscale({9, 1, 16, 16, 0}, 16, 16, 0, 16, halfAlpha.data());
+        const auto regFull = atlas.insertGrayscale({9, 2, 16, 16, 0}, 16, 16, 0, 16, fullAlpha.data());
+
+        // Set up orthographic projection matching logical pixels (dpr = 1.0).
+        QMatrix4x4 mvp = rhi->clipSpaceCorrMatrix();
+        QMatrix4x4 ortho;
+        ortho.ortho(0.0f, 64.0f, 64.0f, 0.0f, -1.0f, 1.0f);
+        mvp *= ortho;
+
+        UniformBlock u{};
+        std::memcpy(u.mvp, mvp.constData(), sizeof(u.mvp));
+        u.atlasSize[0] = static_cast<float>(atlas.width());
+        u.atlasSize[1] = static_cast<float>(atlas.height());
+        u.dpr = 1.0f;
+        u.minContrast = 1.0f;
+        u.opacity = 1.0f;
+
+        // Background quads:
+        //  - (0, 0, 32, 32): opaque dark blue bg (20, 40, 80, 255) for linear-corrected blend test
+        //  - (32, 0, 32, 32): translucent 50% bg (0, 0, 0, 128) for KWin blur premultiplied alpha test
+        //  - (0, 32, 32, 32): opaque black bg for box-drawing alignment test
+        std::vector<BgInstance> bgs(3);
+        bgs[0] = {{0, 0, 32, 32}, {20.0f / 255.0f, 40.0f / 255.0f, 80.0f / 255.0f, 1.0f}, {0, 1, 16, 1}};
+        bgs[1] = {{32, 0, 32, 32}, {0.0f, 0.0f, 0.0f, 0.5f}, {0, 1, 16, 1}};
+        bgs[2] = {{0, 32, 32, 32}, {0.0f, 0.0f, 0.0f, 1.0f}, {0, 1, 16, 1}};
+
+        // Text quads:
+        //  - (4, 4, 16, 16): 50% coverage white glyph on opaque dark blue bg
+        //  - (36, 4, 16, 16): 100% solid white glyph on 50% translucent bg -> MUST output alpha = 255!
+        //  - (0, 38, 16, 4) + (16, 38, 16, 4): two adjacent horizontal sprites touching at x=16 (zero seam!)
+        std::vector<TextInstance> texts(4);
+        texts[0] = {{4, 4, 16, 16},
+                    {float(regHalf.x), float(regHalf.y), float(regHalf.w), float(regHalf.h)},
+                    {1, 1, 1, 1},
+                    {20.0f / 255.0f, 40.0f / 255.0f, 80.0f / 255.0f, 1.0f},
+                    {0, 1}};
+        texts[1] = {{36, 4, 16, 16},
+                    {float(regFull.x), float(regFull.y), float(regFull.w), float(regFull.h)},
+                    {1, 1, 1, 1},
+                    {0, 0, 0, 0.5f},
+                    {0, 1}};
+        texts[2] = {{0, 38, 16, 4},
+                    {float(regFull.x), float(regFull.y), float(regFull.w), float(regFull.h)},
+                    {1, 1, 1, 1},
+                    {0, 0, 0, 1.0f},
+                    {0, 1}};
+        texts[3] = {{16, 38, 16, 4},
+                    {float(regFull.x), float(regFull.y), float(regFull.w), float(regFull.h)},
+                    {1, 1, 1, 1},
+                    {0, 0, 0, 1.0f},
+                    {0, 1}};
+
+        std::unique_ptr<QRhiBuffer> uBuf(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(u)));
+        std::unique_ptr<QRhiBuffer> bgBuf(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, bgs.size() * sizeof(BgInstance)));
+        std::unique_ptr<QRhiBuffer> txBuf(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, texts.size() * sizeof(TextInstance)));
+        QVERIFY(uBuf->create() && bgBuf->create() && txBuf->create());
+
+        std::unique_ptr<QRhiShaderResourceBindings> bgSrb(rhi->newShaderResourceBindings());
+        bgSrb->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, uBuf.get())});
+        QVERIFY(bgSrb->create());
+
+        std::unique_ptr<QRhiShaderResourceBindings> txSrb(rhi->newShaderResourceBindings());
+        txSrb->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, uBuf.get()),
+            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, ctx.atlasTexture(), ctx.atlasSampler()),
+        });
+        QVERIFY(txSrb->create());
+
+        QRhiCommandBuffer* cb = nullptr;
+        rhi->beginOffscreenFrame(&cb);
+        ctx.flushAtlas(cb);
+
+        auto* batch = rhi->nextResourceUpdateBatch();
+        batch->updateDynamicBuffer(uBuf.get(), 0, sizeof(u), &u);
+        batch->updateDynamicBuffer(bgBuf.get(), 0, bgs.size() * sizeof(BgInstance), bgs.data());
+        batch->updateDynamicBuffer(txBuf.get(), 0, texts.size() * sizeof(TextInstance), texts.data());
+        cb->resourceUpdate(batch);
+
+        cb->beginPass(rt.get(), QColor(0, 0, 0, 0), {1.0f, 0});
+        cb->setViewport(QRhiViewport(0, 0, rtSize.width(), rtSize.height()));
+        cb->setScissor(QRhiScissor(0, 0, rtSize.width(), rtSize.height()));
+
+        cb->setGraphicsPipeline(ctx.bgPipeline());
+        cb->setShaderResources(bgSrb.get());
+        const QRhiCommandBuffer::VertexInput bgIn[2] = {{ctx.unitQuadBuffer(), 0}, {bgBuf.get(), 0}};
+        cb->setVertexInput(0, 2, bgIn);
+        cb->draw(4, static_cast<quint32>(bgs.size()));
+
+        cb->setGraphicsPipeline(ctx.textPipeline());
+        cb->setShaderResources(txSrb.get());
+        const QRhiCommandBuffer::VertexInput txIn[2] = {{ctx.unitQuadBuffer(), 0}, {txBuf.get(), 0}};
+        cb->setVertexInput(0, 2, txIn);
+        cb->draw(4, static_cast<quint32>(texts.size()));
+        cb->endPass();
+
+        QRhiReadbackResult rb;
+        auto* readBatch = rhi->nextResourceUpdateBatch();
+        readBatch->readBackTexture({colorTex.get()}, &rb);
+        cb->resourceUpdate(readBatch);
+        rhi->endOffscreenFrame();
+
+        QCOMPARE(rb.pixelSize, rtSize);
+        QVERIFY(!rb.data.isEmpty());
+        QImage img(reinterpret_cast<const uchar*>(rb.data.constData()), rtSize.width(), rtSize.height(), QImage::Format_RGBA8888);
+        if (rhi->isYUpInFramebuffer()) {
+            img = img.flipped();
+        }
+
+        // 1. Linear-corrected blend check at (12, 12) (50% white glyph on rgb(20,40,80))
+        // 1. Linear-corrected blend check at (12, 12) (50% white glyph on rgb(20,40,80))
+        const QRgb blendedPx = img.pixel(12, 12);
+        const QRgb transBgPx = img.pixel(33, 1);
+        const QRgb solidGlyphPx = img.pixel(44, 12);
+        const QRgb boxLeft = img.pixel(15, 40);
+        const QRgb boxRight = img.pixel(16, 40);
+        const float a = 128.0f / 255.0f;
+        const float expR = linearChannelToSrgb(srgbChannelToLinear(20.0f / 255.0f) * (1.0f - a) + 1.0f * a) * 255.0f;
+        const float expG = linearChannelToSrgb(srgbChannelToLinear(40.0f / 255.0f) * (1.0f - a) + 1.0f * a) * 255.0f;
+        const float expB = linearChannelToSrgb(srgbChannelToLinear(80.0f / 255.0f) * (1.0f - a) + 1.0f * a) * 255.0f;
+        QVERIFY2(std::abs(qRed(blendedPx) - int(std::lround(expR))) <= 3,
+                 qPrintable(QStringLiteral("R=%1 exp=%2").arg(qRed(blendedPx)).arg(expR)));
+        QVERIFY2(std::abs(qGreen(blendedPx) - int(std::lround(expG))) <= 3,
+                 qPrintable(QStringLiteral("G=%1 exp=%2").arg(qGreen(blendedPx)).arg(expG)));
+        QVERIFY2(std::abs(qBlue(blendedPx) - int(std::lround(expB))) <= 3,
+                 qPrintable(QStringLiteral("B=%1 exp=%2").arg(qBlue(blendedPx)).arg(expB)));
+        QCOMPARE(qAlpha(blendedPx), 255);
+
+        // 2. Premultiplied alpha for KWin blur: translucent bg pixel (33, 1) has alpha ~128,
+        //    while solid glyph stroke at (44, 12) has alpha == 255 (NO blur bleed!).
+        QVERIFY2(std::abs(qAlpha(transBgPx) - 128) <= 2,
+                 qPrintable(QStringLiteral("translucent bg alpha=%1").arg(qAlpha(transBgPx))));
+        QCOMPARE(qAlpha(solidGlyphPx), 255);
+        QCOMPARE(qRed(solidGlyphPx), 255);
+
+        // 3. Box-drawing seam check across x=15 -> x=16 on y=40 (zero dark seam!).
+        QCOMPARE(qRed(boxLeft), 255);
+        QCOMPARE(qRed(boxRight), 255);
+    }
+};
+
+QTEST_MAIN(TestRhiRender)
+#include "test_rhi_render.moc"
