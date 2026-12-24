@@ -41,3 +41,40 @@ Captured **before** `nix flake update` and any A2 (`libghostty-vt` + Qt Quick + 
 - Interactive Wayland/Plasma cold-start, idle/peak RSS, and 20 MiB dense-SGR throughput should be captured with:
   - `/run/current-system/sw/bin/time -v ./build/bin/khostty`
   - `cat /tmp/khostty_bench_20mib_sgr.vt` inside the terminal pane.
+
+---
+
+## Post-Cutover A2 Metrics (`libghostty-vt` + Qt Quick + `QRhi`)
+
+Captured after Milestone 3 Part 2 cutover (legacy `bridge/`, `nix/libghostty-bridge.nix`, `khosttyui.rc`, `src/core/`, `src/terminal/`, `src/window/`, and `test_worklane` removed).
+
+- **Date (UTC)**: 2026-12-24
+- **Qt version**: 6.12.1 (GCC 16.2.0, nixpkgs unstable)
+- **VT Backend**: Official `libghostty-vt 1.0.2` (`libghostty-vt.so.1`) — zero Zig toolchain, zero `ghostty-internal.so`, zero `GHOSTTY_RESOURCES_DIR`, zero custom terminfo
+
+### Binary & Library Sizes (Before vs. After)
+
+| Artifact | Pre-A2 | Post-A2 | Delta |
+| --- | ---: | ---: | --- |
+| `build/bin/khostty` | 513,440 B (504K) | 1,114,624 B (1.1M) | Includes embedded QML bytecode (`qmlcachegen`) + SPIR-V `QRhi` shaders |
+| VT shared library | `ghostty-internal.so`: 29,880,129 B (29M) | `libghostty-vt.so.1`: 2,711,568 B (2.6M) | **−27,168,561 B (−90.9%, ~11× smaller)** |
+| Combined app + VT lib | 30,393,569 B (~29.0 MiB) | 3,826,192 B (~3.6 MiB) | **−26,567,377 B (−87.4%)** |
+
+### Test Suite Binary Sizes & CTest Timings (`QT_QPA_PLATFORM=offscreen`)
+
+| Test | Binary Size | Result | Wall Time |
+| --- | ---: | --- | ---: |
+| `appstreamtest` | — | Passed | 0.01 s |
+| `test_terminal_session` | 302,432 B (296K) | Passed | 1.09 s |
+| `test_font_engine` | 150,240 B (147K) | Passed | 0.18 s |
+| `test_rhi_render` | 448,920 B (439K) | Passed | 0.21 s |
+| `test_config_actions` | 328,352 B (321K) | Passed | 0.05 s |
+| `test_worklane_model` | 420,408 B (411K) | Passed | 0.03 s |
+| `test_qml_shell` | 1,114,464 B (1.1M) | Passed | 0.26 s |
+| **Total (`7/7`)** | — | **100% Passed** | **1.83 s** |
+
+### Verification
+
+- `nix build path:.#khostty`: **Passed** (`./result/bin/khostty`)
+- `nix flake check path:.`: **Passed** (`checks.x86_64-linux.khostty-tests`)
+- Legacy references (`ghostty-internal`, `khostty_bridge`, `Ghostty::Core`, `QOpenGLWidget`) in `src/`, `CMakeLists.txt`, `flake.nix`, `nix/`: **0**
