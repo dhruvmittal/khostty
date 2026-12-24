@@ -15,6 +15,8 @@ QQC2.ApplicationWindow {
 
     palette.window: appController.defaultBackground
     palette.windowText: appController.defaultForeground
+    palette.button: appController.defaultBackground
+    palette.buttonText: appController.defaultForeground
     palette.highlight: appController.accentColor
 
     property var activeTerminalItem: null
@@ -337,10 +339,15 @@ QQC2.ApplicationWindow {
                 visible: sidebar.visible
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
-                color: Qt.rgba(appController.defaultForeground.r,
-                               appController.defaultForeground.g,
-                               appController.defaultForeground.b,
-                               0.12)
+                color: Qt.tint(
+                    Qt.rgba(appController.defaultBackground.r,
+                            appController.defaultBackground.g,
+                            appController.defaultBackground.b,
+                            Math.min(1.0, appController.config.backgroundOpacity + 0.06)),
+                    Qt.rgba(appController.defaultForeground.r,
+                            appController.defaultForeground.g,
+                            appController.defaultForeground.b,
+                            0.18))
             }
 
             ColumnLayout {

@@ -21,10 +21,56 @@ Rectangle {
     signal zoomClicked()
     signal closeClicked()
 
-    implicitHeight: 24
-    color: isActive
-           ? Qt.rgba(accentColor.r, accentColor.g, accentColor.b, 0.14)
-           : Qt.rgba(bgColor.r, bgColor.g, bgColor.b, Math.min(1.0, bgOpacity + 0.08))
+    implicitHeight: 26
+    clip: true
+    color: Qt.rgba(bgColor.r, bgColor.g, bgColor.b, Math.min(1.0, bgOpacity + 0.08))
+
+    // Active accent tint layered over the opaque/translucent base (never see-through!)
+    Rectangle {
+        anchors.fill: parent
+        visible: chromeRoot.isActive
+        color: Qt.rgba(chromeRoot.accentColor.r,
+                       chromeRoot.accentColor.g,
+                       chromeRoot.accentColor.b,
+                       0.16)
+    }
+
+    component ChromeButton: Rectangle {
+        id: btnRoot
+        property string label: ""
+        property string tooltipText: ""
+        property int fontSize: 11
+        signal clicked()
+
+        implicitWidth: 22
+        implicitHeight: 20
+        radius: 3
+        color: btnMouse.pressed
+               ? Qt.rgba(chromeRoot.fgColor.r, chromeRoot.fgColor.g, chromeRoot.fgColor.b, 0.22)
+               : (btnMouse.containsMouse
+                  ? Qt.rgba(chromeRoot.fgColor.r, chromeRoot.fgColor.g, chromeRoot.fgColor.b, 0.12)
+                  : "transparent")
+
+        Text {
+            anchors.centerIn: parent
+            text: btnRoot.label
+            color: chromeRoot.fgColor
+            opacity: btnMouse.containsMouse ? 1.0 : 0.78
+            font.pixelSize: btnRoot.fontSize
+            renderType: Text.NativeRendering
+        }
+
+        MouseArea {
+            id: btnMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            onClicked: btnRoot.clicked()
+        }
+
+        QQC2.ToolTip.text: btnRoot.tooltipText
+        QQC2.ToolTip.visible: btnMouse.containsMouse && btnRoot.tooltipText.length > 0
+        QQC2.ToolTip.delay: 450
+    }
 
     MouseArea {
         anchors.fill: parent
@@ -90,55 +136,28 @@ Rectangle {
             }
         }
 
-        QQC2.ToolButton {
-            text: "◫"
-            focusPolicy: Qt.NoFocus
-            activeFocusOnTab: false
-            implicitWidth: 20
-            implicitHeight: 20
-            padding: 0
-            font.pixelSize: 11
-            QQC2.ToolTip.text: "Split Right"
-            QQC2.ToolTip.visible: hovered
+        ChromeButton {
+            label: "◫"
+            tooltipText: "Split Right"
             onClicked: chromeRoot.splitRightClicked()
         }
 
-        QQC2.ToolButton {
-            text: "⬓"
-            focusPolicy: Qt.NoFocus
-            activeFocusOnTab: false
-            implicitWidth: 20
-            implicitHeight: 20
-            padding: 0
-            font.pixelSize: 11
-            QQC2.ToolTip.text: "Split Down"
-            QQC2.ToolTip.visible: hovered
+        ChromeButton {
+            label: "⬓"
+            tooltipText: "Split Down"
             onClicked: chromeRoot.splitDownClicked()
         }
 
-        QQC2.ToolButton {
-            text: chromeRoot.isZoomed ? "❐" : "□"
-            focusPolicy: Qt.NoFocus
-            activeFocusOnTab: false
-            implicitWidth: 20
-            implicitHeight: 20
-            padding: 0
-            font.pixelSize: 11
-            QQC2.ToolTip.text: chromeRoot.isZoomed ? "Unzoom Split" : "Zoom Split"
-            QQC2.ToolTip.visible: hovered
+        ChromeButton {
+            label: chromeRoot.isZoomed ? "❐" : "□"
+            tooltipText: chromeRoot.isZoomed ? "Unzoom Split" : "Zoom Split"
             onClicked: chromeRoot.zoomClicked()
         }
 
-        QQC2.ToolButton {
-            text: "×"
-            focusPolicy: Qt.NoFocus
-            activeFocusOnTab: false
-            implicitWidth: 20
-            implicitHeight: 20
-            padding: 0
-            font.pixelSize: 12
-            QQC2.ToolTip.text: "Close Pane"
-            QQC2.ToolTip.visible: hovered
+        ChromeButton {
+            label: "×"
+            fontSize: 13
+            tooltipText: "Close Pane"
             onClicked: chromeRoot.closeClicked()
         }
     }

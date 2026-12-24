@@ -561,30 +561,35 @@ void TerminalItem::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void TerminalItem::wheelEvent(QWheelEvent* event) {
-    // Horizontal wheel OR Shift|Alt+Wheel MUST be ignored so parent Flickable pans Worklanes!
+    // Horizontal wheel/touchpad gestures OR Shift|Alt+Wheel MUST be ignored so parent pans Worklanes!
     const QPoint angle = event->angleDelta();
+    const QPoint pixel = event->pixelDelta();
     const Qt::KeyboardModifiers mods = event->modifiers();
-    if (std::abs(angle.x()) > std::abs(angle.y()) || (mods & (Qt::ShiftModifier | Qt::AltModifier))) {
+    const bool hasPanMod = (mods & (Qt::ShiftModifier | Qt::AltModifier)) != 0;
+    const bool horizPixel = !pixel.isNull() && pixel.x() != 0 && std::abs(pixel.x()) >= std::abs(pixel.y());
+    const bool horizAngle = angle.x() != 0 && std::abs(angle.x()) >= std::abs(angle.y());
+    if (hasPanMod || horizPixel || horizAngle) {
         event->ignore();
         return;
     }
 
-    if (!m_session || angle.y() == 0) {
+    if (!m_session || (angle.y() == 0 && pixel.y() == 0)) {
         event->ignore();
         return;
     }
 
+    const int dy = (angle.y() != 0) ? angle.y() : pixel.y();
     if (m_session->isMouseTrackingActive()) {
         const double dpr = currentDpr();
         const float xPx = static_cast<float>(event->position().x() * dpr);
         const float yPx = static_cast<float>(event->position().y() * dpr);
-        const GhosttyMouseButton btn = (angle.y() > 0) ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE;
+        const GhosttyMouseButton btn = (dy > 0) ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE;
         m_session->sendMouse(GHOSTTY_MOUSE_ACTION_PRESS, btn, qtModsToGhosttyMods(mods), xPx, yPx);
         event->accept();
         return;
     }
 
-    const int lines = (angle.y() > 0) ? -3 : 3;
+    const int lines = (dy > 0) ? -3 : 3;
     m_session->scrollViewportDelta(lines);
     event->accept();
 }

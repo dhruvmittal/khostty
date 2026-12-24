@@ -178,6 +178,13 @@ private slots:
         QCoreApplication::sendEvent(&item, &shiftWheel);
         QVERIFY(!shiftWheel.isAccepted());
 
+        // Pure horizontal touchpad pixelDelta (with zero angleDelta) MUST also be ignored.
+        QWheelEvent hPixelWheel(QPointF(20, 20), QPointF(20, 20), QPoint(18, 0), QPoint(0, 0),
+                                Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false);
+        hPixelWheel.accept();
+        QCoreApplication::sendEvent(&item, &hPixelWheel);
+        QVERIFY(!hPixelWheel.isAccepted());
+
         // 0x0 resize suppression
         const int beforeResize = rawT->resizeCount;
         item.setSize(QSizeF(0, 0));
@@ -323,16 +330,18 @@ private slots:
         }
 
         // 1. Linear-corrected blend check at (12, 12) (50% white glyph on rgb(20,40,80))
-        // 1. Linear-corrected blend check at (12, 12) (50% white glyph on rgb(20,40,80))
         const QRgb blendedPx = img.pixel(12, 12);
         const QRgb transBgPx = img.pixel(33, 1);
         const QRgb solidGlyphPx = img.pixel(44, 12);
         const QRgb boxLeft = img.pixel(15, 40);
         const QRgb boxRight = img.pixel(16, 40);
         const float a = 128.0f / 255.0f;
-        const float expR = linearChannelToSrgb(srgbChannelToLinear(20.0f / 255.0f) * (1.0f - a) + 1.0f * a) * 255.0f;
-        const float expG = linearChannelToSrgb(srgbChannelToLinear(40.0f / 255.0f) * (1.0f - a) + 1.0f * a) * 255.0f;
-        const float expB = linearChannelToSrgb(srgbChannelToLinear(80.0f / 255.0f) * (1.0f - a) + 1.0f * a) * 255.0f;
+        const float blendA = linearCorrectedAlpha(1.0f, 1.0f, 1.0f,
+                                                  20.0f / 255.0f, 40.0f / 255.0f, 80.0f / 255.0f,
+                                                  a);
+        const float expR = linearChannelToSrgb(srgbChannelToLinear(20.0f / 255.0f) * (1.0f - blendA) + 1.0f * blendA) * 255.0f;
+        const float expG = linearChannelToSrgb(srgbChannelToLinear(40.0f / 255.0f) * (1.0f - blendA) + 1.0f * blendA) * 255.0f;
+        const float expB = linearChannelToSrgb(srgbChannelToLinear(80.0f / 255.0f) * (1.0f - blendA) + 1.0f * blendA) * 255.0f;
         QVERIFY2(std::abs(qRed(blendedPx) - int(std::lround(expR))) <= 3,
                  qPrintable(QStringLiteral("R=%1 exp=%2").arg(qRed(blendedPx)).arg(expR)));
         QVERIFY2(std::abs(qGreen(blendedPx) - int(std::lround(expG))) <= 3,

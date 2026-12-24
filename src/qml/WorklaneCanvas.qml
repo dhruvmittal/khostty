@@ -88,36 +88,73 @@ Item {
         }
     }
 
-    Flickable {
-        id: flick
+    // Outer wheel catcher (acceptedButtons: NoButton never steals clicks/drags).
+    // Receives ALL bubbled horizontal & Shift|Alt+Wheel events regardless of orientation or modifiers.
+    MouseArea {
+        id: panWheelArea
         anchors.fill: parent
-        clip: true
-        flickableDirection: Flickable.HorizontalFlick
-        boundsBehavior: Flickable.StopAtBounds
-        contentWidth: Math.max(width, canvasRoot.canvasWidth)
-        contentHeight: height
-        interactive: false
+        acceptedButtons: Qt.NoButton
 
-        // Horizontal Wheel / Trackpad panning handler (Shift|Alt+Wheel or delta.x)
-        WheelHandler {
-            acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-            onWheel: function(event) {
-                const dx = Math.abs(event.angleDelta.x) > Math.abs(event.angleDelta.y)
-                           ? event.angleDelta.x
-                           : ((event.modifiers & (Qt.ShiftModifier | Qt.AltModifier)) ? event.angleDelta.y : 0)
-                if (dx !== 0 && flick.contentWidth > flick.width) {
-                    flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, flick.contentX - dx))
-                    event.accepted = true
-                } else {
-                    event.accepted = false
+        onWheel: function(wheel) {
+            const maxScroll = Math.max(0, flick.contentWidth - flick.width)
+            if (maxScroll <= 0) {
+                wheel.accepted = false
+                return
+            }
+
+            const mods = wheel.modifiers
+            const hasPanMod = (mods & (Qt.ShiftModifier | Qt.AltModifier)) !== 0
+            // Match WorklaneView feel: 2.5x base speed, 5x hyper-scroll with Ctrl
+            const mult = (mods & Qt.ControlModifier) ? 5.0 : 2.5
+
+            let dx = 0
+            if (wheel.pixelDelta.x !== 0 && (Math.abs(wheel.pixelDelta.x) >= Math.abs(wheel.pixelDelta.y) || hasPanMod)) {
+                dx = wheel.pixelDelta.x * mult
+            } else if (wheel.angleDelta.x !== 0 && (Math.abs(wheel.angleDelta.x) >= Math.abs(wheel.angleDelta.y) || hasPanMod)) {
+                dx = wheel.angleDelta.x * mult
+            } else if (hasPanMod) {
+                if (wheel.pixelDelta.y !== 0) {
+                    dx = wheel.pixelDelta.y * mult
+                } else if (wheel.angleDelta.y !== 0) {
+                    dx = wheel.angleDelta.y * mult
                 }
+            }
+
+            if (dx !== 0) {
+                flick.contentX = Math.max(0, Math.min(maxScroll, flick.contentX - dx))
+                wheel.accepted = true
+            } else {
+                wheel.accepted = false
             }
         }
 
-        QQC2.ScrollBar.horizontal: QQC2.ScrollBar {
-            policy: canvasRoot.showScrollbar ? QQC2.ScrollBar.AsNeeded : QQC2.ScrollBar.AlwaysOff
-            activeFocusOnTab: false
-        }
+        Flickable {
+            id: flick
+            anchors.fill: parent
+            clip: true
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            contentWidth: Math.max(width, canvasRoot.canvasWidth)
+            contentHeight: height
+            interactive: false
+
+            onContentWidthChanged: {
+                const maxScroll = Math.max(0, contentWidth - width)
+                if (contentX > maxScroll) {
+                    contentX = maxScroll
+                }
+            }
+            onWidthChanged: {
+                const maxScroll = Math.max(0, contentWidth - width)
+                if (contentX > maxScroll) {
+                    contentX = maxScroll
+                }
+            }
+
+            QQC2.ScrollBar.horizontal: QQC2.ScrollBar {
+                policy: canvasRoot.showScrollbar ? QQC2.ScrollBar.AsNeeded : QQC2.ScrollBar.AlwaysOff
+                activeFocusOnTab: false
+            }
 
         Item {
             id: canvasContent
@@ -198,15 +235,23 @@ Item {
                                     anchors.right: parent.right
                                     height: visible ? 5 : 0
                                     z: 5
-                                    color: splitMouse.containsMouse || splitMouse.pressed
-                                           ? Qt.rgba(canvasRoot.controller.accentColor.r,
-                                                     canvasRoot.controller.accentColor.g,
-                                                     canvasRoot.controller.accentColor.b,
-                                                     0.55)
-                                           : Qt.rgba(canvasRoot.controller.defaultForeground.r,
-                                                     canvasRoot.controller.defaultForeground.g,
-                                                     canvasRoot.controller.defaultForeground.b,
-                                                     0.14)
+                                    color: Qt.rgba(canvasRoot.controller.defaultBackground.r,
+                                                   canvasRoot.controller.defaultBackground.g,
+                                                   canvasRoot.controller.defaultBackground.b,
+                                                   Math.min(1.0, canvasRoot.controller.config.backgroundOpacity + 0.06))
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        color: splitMouse.containsMouse || splitMouse.pressed
+                                               ? Qt.rgba(canvasRoot.controller.accentColor.r,
+                                                         canvasRoot.controller.accentColor.g,
+                                                         canvasRoot.controller.accentColor.b,
+                                                         0.55)
+                                               : Qt.rgba(canvasRoot.controller.defaultForeground.r,
+                                                         canvasRoot.controller.defaultForeground.g,
+                                                         canvasRoot.controller.defaultForeground.b,
+                                                         0.14)
+                                    }
 
                                     MouseArea {
                                         id: splitMouse
@@ -234,18 +279,10 @@ Item {
                                     }
                                 }
 
-                                // Active / split border frame
-                                Rectangle {
+                                // Active / split border frame (opaque base on border ring, never transparent gap)
+                                Item {
                                     anchors.fill: parent
                                     anchors.topMargin: splitHandle.visible ? splitHandle.height : 0
-                                    color: "transparent"
-                                    border.width: paneShowBorder ? (paneActive ? 1.5 : 1) : 0
-                                    border.color: paneActive
-                                                  ? canvasRoot.controller.accentColor
-                                                  : Qt.rgba(canvasRoot.controller.defaultForeground.r,
-                                                            canvasRoot.controller.defaultForeground.g,
-                                                            canvasRoot.controller.defaultForeground.b,
-                                                            0.15)
                                     z: 4
 
                                     ColumnLayout {
@@ -257,6 +294,8 @@ Item {
                                             id: chrome
                                             visible: paneShowHeader
                                             Layout.fillWidth: true
+                                            Layout.preferredHeight: 26
+                                            Layout.minimumHeight: 26
                                             title: paneData && paneData.title ? paneData.title : "Terminal"
                                             positionTag: paneData ? (paneData.positionTag || "") : ""
                                             isActive: paneActive
@@ -330,28 +369,56 @@ Item {
                                             }
                                         }
                                     }
+
+                                    // Crisp 1px border overlay aligned with ColumnLayout margins
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        visible: paneShowBorder
+                                        color: "transparent"
+                                        border.width: 1
+                                        border.color: paneActive
+                                                      ? canvasRoot.controller.accentColor
+                                                      : Qt.tint(
+                                                            Qt.rgba(canvasRoot.controller.defaultBackground.r,
+                                                                    canvasRoot.controller.defaultBackground.g,
+                                                                    canvasRoot.controller.defaultBackground.b,
+                                                                    Math.min(1.0, canvasRoot.controller.config.backgroundOpacity + 0.06)),
+                                                            Qt.rgba(canvasRoot.controller.defaultForeground.r,
+                                                                    canvasRoot.controller.defaultForeground.g,
+                                                                    canvasRoot.controller.defaultForeground.b,
+                                                                    0.22))
+                                        z: 10
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Drag-resize column separator on right edge of each column
+                    // Drag-resize column separator on right edge of each column (opaque base, never see-through)
                     Rectangle {
                         id: colSeparator
-                        visible: canvasRoot.colCount > 1 && colDelegate.index < canvasRoot.colCount - 1
+                        visible: canvasRoot.colCount > 1
                         x: colDelegate.width
                         y: 0
                         width: canvasRoot.sepWidth
                         height: colDelegate.height
-                        color: colSepMouse.containsMouse || colSepMouse.pressed
-                               ? Qt.rgba(canvasRoot.controller.accentColor.r,
-                                         canvasRoot.controller.accentColor.g,
-                                         canvasRoot.controller.accentColor.b,
-                                         0.45)
-                               : Qt.rgba(canvasRoot.controller.defaultForeground.r,
-                                         canvasRoot.controller.defaultForeground.g,
-                                         canvasRoot.controller.defaultForeground.b,
-                                         0.08)
+                        color: Qt.rgba(canvasRoot.controller.defaultBackground.r,
+                                       canvasRoot.controller.defaultBackground.g,
+                                       canvasRoot.controller.defaultBackground.b,
+                                       Math.min(1.0, canvasRoot.controller.config.backgroundOpacity + 0.06))
+
+                        Rectangle {
+                            anchors.fill: parent
+                            color: colSepMouse.containsMouse || colSepMouse.pressed
+                                   ? Qt.rgba(canvasRoot.controller.accentColor.r,
+                                             canvasRoot.controller.accentColor.g,
+                                             canvasRoot.controller.accentColor.b,
+                                             0.45)
+                                   : Qt.rgba(canvasRoot.controller.defaultForeground.r,
+                                             canvasRoot.controller.defaultForeground.g,
+                                             canvasRoot.controller.defaultForeground.b,
+                                             0.08)
+                        }
 
                         Rectangle {
                             anchors.centerIn: parent
@@ -385,6 +452,7 @@ Item {
                     }
                 }
             }
+        }
         }
     }
 }
