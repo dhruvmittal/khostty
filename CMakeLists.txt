@@ -11,12 +11,22 @@ set(CMAKE_MODULE_PATH ${ECM_MODULE_PATH})
 include(KDEInstallDirs6)
 include(KDECMakeSettings)
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBGHOSTTY_VT REQUIRED IMPORTED_TARGET GLOBAL libghostty-vt)
+pkg_check_modules(FONTCONFIG REQUIRED IMPORTED_TARGET GLOBAL fontconfig)
+pkg_check_modules(FREETYPE REQUIRED IMPORTED_TARGET GLOBAL freetype2)
+pkg_check_modules(HARFBUZZ REQUIRED IMPORTED_TARGET GLOBAL harfbuzz)
+
 find_package(Qt6 6.5 REQUIRED COMPONENTS
     Core
     Gui
     Widgets
     OpenGL
     OpenGLWidgets
+    Quick
+    QuickControls2
+    ShaderTools
+    DBus
 )
 
 find_package(OpenGL REQUIRED COMPONENTS OpenGL EGL)
@@ -120,6 +130,12 @@ if(BUILD_TESTING)
         set_tests_properties(test_worklane PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endif()
 endif()
+
+foreach(_mod vt font render config model qml)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_mod}/CMakeLists.txt")
+        add_subdirectory("src/${_mod}")
+    endif()
+endforeach()
 
 include(GNUInstallDirs)
 install(TARGETS khostty RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

@@ -36,12 +36,44 @@
         inherit zig_0_17;
       };
 
-      khostty = pkgs.callPackage ./nix/khostty.nix {
+      khosttyBase = pkgs.callPackage ./nix/khostty.nix {
         inherit libghostty-bridge;
       };
+
+      a2BuildInputs = [
+        pkgs.libghostty-vt
+        pkgs.kdePackages.qtdeclarative
+        pkgs.kdePackages.qtshadertools
+        pkgs.kdePackages.qqc2-desktop-style
+        pkgs.fontconfig
+        pkgs.freetype
+        pkgs.harfbuzz
+      ];
+
+      khostty = khosttyBase.overrideAttrs (old: {
+        buildInputs = (old.buildInputs or []) ++ a2BuildInputs;
+      });
     in {
       inherit libghostty-bridge khostty;
       default = khostty;
+    });
+
+    checks = forAllSystems (system: pkgs: let
+      khostty = self.packages.${system}.khostty;
+    in {
+      khostty-tests = khostty.overrideAttrs (old: {
+        pname = "khostty-tests";
+        cmakeFlags = (old.cmakeFlags or []) ++ ["-DBUILD_TESTING=ON"];
+        doCheck = true;
+        checkPhase = ''
+          runHook preCheck
+          export HOME="$TMPDIR"
+          export XDG_RUNTIME_DIR="$TMPDIR"
+          export QT_QPA_PLATFORM=offscreen
+          ctest --output-on-failure
+          runHook postCheck
+        '';
+      });
     });
 
     devShells = forAllSystems (system: pkgs: let
@@ -60,6 +92,9 @@
         buildInputs = [
           pkgs.kdePackages.qtbase
           pkgs.kdePackages.qtwayland
+          pkgs.kdePackages.qtdeclarative
+          pkgs.kdePackages.qtshadertools
+          pkgs.kdePackages.qqc2-desktop-style
           pkgs.kdePackages.breeze
           pkgs.kdePackages.breeze-icons
           pkgs.kdePackages.plasma-integration
@@ -71,6 +106,10 @@
           pkgs.kdePackages.ki18n
           pkgs.kdePackages.kwindowsystem
           pkgs.kdePackages.knotifications
+          pkgs.fontconfig
+          pkgs.freetype
+          pkgs.harfbuzz
+          pkgs.libghostty-vt
           libghostty-bridge
         ];
         GHOSTTY_PREFIX = "${libghostty-bridge}";
