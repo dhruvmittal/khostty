@@ -24,15 +24,26 @@ Item {
             return
         }
         const entry = filteredActions[resultList.currentIndex]
-        if (controller) {
-            controller.paletteVisible = false
-            controller.triggerAction(entry.id)
+        const ctrl = controller
+        const actionId = entry.id
+        if (ctrl) {
+            ctrl.paletteVisible = false
+            ctrl.triggerAction(actionId)
         }
     }
 
     onVisibleChanged: {
         if (visible) {
             queryField.text = ""
+            refreshList()
+            Qt.callLater(function() {
+                queryField.forceActiveFocus()
+            })
+        }
+    }
+
+    Component.onCompleted: {
+        if (visible) {
             refreshList()
             Qt.callLater(function() {
                 queryField.forceActiveFocus()

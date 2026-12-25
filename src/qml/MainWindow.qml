@@ -10,7 +10,7 @@ QQC2.ApplicationWindow {
     width: 1120
     height: 720
     visible: true
-    color: "transparent"
+    color: appController.config.backgroundOpacity >= 0.999 ? appController.defaultBackground : "transparent"
     title: appController.windowTitle
 
     palette.window: appController.defaultBackground
@@ -317,26 +317,31 @@ QQC2.ApplicationWindow {
             anchors.fill: parent
             spacing: 0
 
-            WorklaneSidebar {
-                id: sidebar
-                visible: appController.sidebarVisible
+            Loader {
+                id: sidebarLoader
+                objectName: "sidebarLoader"
+                active: appController.sidebarVisible
+                visible: active
                 Layout.fillHeight: true
-                Layout.preferredWidth: 250
-                Layout.minimumWidth: 180
-                Layout.maximumWidth: 420
-                sidebarModel: appController.sidebar
-                workspaceModel: appController.workspace
-                accentColor: appController.accentColor
-                bgColor: appController.defaultBackground
-                fgColor: appController.defaultForeground
-                bgOpacity: appController.config.backgroundOpacity
-                onNewWorklaneRequested: appController.triggerAction("new_tab")
-                onTerminalFocusRequested: worklaneCanvas.focusActivePane()
+                Layout.preferredWidth: active ? 250 : 0
+                Layout.minimumWidth: active ? 180 : 0
+                Layout.maximumWidth: active ? 420 : 0
+
+                sourceComponent: WorklaneSidebar {
+                    sidebarModel: appController.sidebar
+                    workspaceModel: appController.workspace
+                    accentColor: appController.accentColor
+                    bgColor: appController.defaultBackground
+                    fgColor: appController.defaultForeground
+                    bgOpacity: appController.config.backgroundOpacity
+                    onNewWorklaneRequested: appController.triggerAction("new_tab")
+                    onTerminalFocusRequested: worklaneCanvas.focusActivePane()
+                }
             }
 
             // Thin divider between sidebar and canvas
             Rectangle {
-                visible: sidebar.visible
+                visible: sidebarLoader.active
                 Layout.fillHeight: true
                 Layout.preferredWidth: 1
                 color: Qt.tint(
@@ -508,26 +513,38 @@ QQC2.ApplicationWindow {
             controller: appController
         }
 
-        // Command Palette Overlay
-        CommandPalette {
-            id: commandPalette
+        // Command Palette Overlay (lazy-loaded)
+        Loader {
+            id: commandPaletteLoader
+            objectName: "commandPaletteLoader"
             anchors.fill: parent
             z: 30
-            controller: appController
+            active: appController.paletteVisible
+            sourceComponent: CommandPalette {
+                controller: appController
+            }
         }
 
-        // Preferences Window (non-modal top-level dialog window)
-        PreferencesDialog {
-            id: preferencesDialog
-            transientParent: root
-            controller: appController
+        // Preferences Window (lazy-loaded non-modal top-level dialog window)
+        Loader {
+            id: preferencesDialogLoader
+            objectName: "preferencesDialogLoader"
+            active: appController.preferencesVisible
+            sourceComponent: PreferencesDialog {
+                transientParent: root
+                controller: appController
+            }
         }
 
-        // Security Confirmation Dialog (unsafe paste & OSC 52 read)
-        PasteConfirmDialog {
-            id: pasteConfirmDialog
-            parent: rootContent
-            controller: appController
+        // Security Confirmation Dialog (lazy-loaded unsafe paste & OSC 52 read)
+        Loader {
+            id: pasteConfirmDialogLoader
+            objectName: "pasteConfirmDialogLoader"
+            active: appController.confirmDialogVisible
+            sourceComponent: PasteConfirmDialog {
+                parent: rootContent
+                controller: appController
+            }
         }
 
         // Right-click Context Menu

@@ -25,6 +25,13 @@ QQC2.ApplicationWindow {
         }
     }
 
+    Component.onCompleted: {
+        if (visible) {
+            raise()
+            requestActivate()
+        }
+    }
+
     onClosing: {
         if (controller) {
             controller.config.save()
@@ -34,7 +41,7 @@ QQC2.ApplicationWindow {
     }
 
     Shortcut {
-        sequence: StandardKey.Cancel
+        sequences: [StandardKey.Cancel]
         enabled: prefsDialog.visible
         onActivated: prefsDialog.close()
     }
