@@ -472,10 +472,8 @@ double WorklaneModel::rowHeightRatio(int colIdx, int rowIdx) const {
 }
 
 void WorklaneModel::setColumnWidth(int colIdx, int width) {
-  if (colIdx < 0 || colIdx >= m_columns.size() || m_columns.size() <= 1) {
-    return;
-  }
-  if (m_viewportWidth <= 0) {
+  const int n = static_cast<int>(m_columns.size());
+  if (colIdx < 0 || colIdx >= n || n <= 1 || m_viewportWidth <= 0) {
     return;
   }
   const int minW = minColumnWidth(m_viewportWidth);
@@ -483,9 +481,76 @@ void WorklaneModel::setColumnWidth(int colIdx, int width) {
   if (minW >= maxW) {
     return;
   }
+
+  QList<int> widths;
+  widths.reserve(n);
+  int curTotal = n * kSeparatorWidth;
+  for (int i = 0; i < n; ++i) {
+    const int w = computeColumnWidth(m_columns[i].widthRatio, m_viewportWidth);
+    widths.append(w);
+    curTotal += w;
+  }
+
   const int clampedW = std::clamp(width, minW, maxW);
-  m_columns[colIdx].widthRatio =
-      static_cast<double>(clampedW + kSeparatorWidth) / m_viewportWidth;
+  const int delta = clampedW - widths[colIdx];
+  const auto growInto = [&](int idx, int amount) -> int {
+    if (amount <= 0 || idx < 0 || idx >= n || idx == colIdx) {
+      return amount;
+    }
+    const int add = std::min(amount, std::max(0, maxW - widths[idx]));
+    widths[idx] += add;
+    return amount - add;
+  };
+  const auto absorbDeficit = [&](int deficit) {
+    if (deficit <= 0) {
+      return;
+    }
+    if (colIdx + 1 < n) {
+      for (int i = colIdx + 1; i < n && deficit > 0; ++i) {
+        deficit = growInto(i, deficit);
+      }
+      for (int i = colIdx - 1; i >= 0 && deficit > 0; --i) {
+        deficit = growInto(i, deficit);
+      }
+    } else {
+      for (int i = colIdx - 1; i >= 0 && deficit > 0; --i) {
+        deficit = growInto(i, deficit);
+      }
+    }
+    if (deficit > 0) {
+      widths[colIdx] = std::min(maxW, widths[colIdx] + deficit);
+    }
+  };
+
+  if (curTotal <= m_viewportWidth && colIdx + 1 < n) {
+    // Classic split divider feel when fitted: transfer width with neighbor,
+    // transitioning smoothly into scrollable overflow past minW.
+    widths[colIdx] = clampedW;
+    if (delta < 0) {
+      int deficit = -delta + std::max(0, m_viewportWidth - curTotal);
+      absorbDeficit(deficit);
+    } else if (delta > 0) {
+      const int shrinkable = std::max(0, widths[colIdx + 1] - minW);
+      const int take = std::min(delta, shrinkable);
+      widths[colIdx + 1] -= take;
+    }
+  } else {
+    // Overflowing strip or trailing separator: allow free widening into scroll,
+    // but absorb any deficit into neighbors so totalW never drops below viewportWidth.
+    widths[colIdx] = clampedW;
+    int newTotal = n * kSeparatorWidth;
+    for (int w : widths) {
+      newTotal += w;
+    }
+    if (newTotal < m_viewportWidth) {
+      absorbDeficit(m_viewportWidth - newTotal);
+    }
+  }
+
+  for (int i = 0; i < n; ++i) {
+    m_columns[i].widthRatio =
+        static_cast<double>(widths[i] + kSeparatorWidth) / m_viewportWidth;
+  }
   updateCanvasLayout();
 }
 
@@ -548,12 +613,43 @@ void WorklaneModel::recomputeLayoutGeometry() {
     }
     totalW += static_cast<int>(m_columns.size()) * kSeparatorWidth;
 
-    if (!colWidths.isEmpty() && std::abs(totalRatio - 1.0) < 1e-6) {
-      const int rem = m_viewportWidth - totalW;
-      if (rem > 0 && rem < colWidths.size() &&
-          colWidths.last() + rem <= maxColumnWidth(m_viewportWidth)) {
-        colWidths.last() += rem;
-        totalW += rem;
+    const int maxW = maxColumnWidth(m_viewportWidth);
+    if (totalW < m_viewportWidth) {
+      int rem = m_viewportWidth - totalW;
+      double eligibleRatio = 0.0;
+      for (int i = 0; i < colWidths.size(); ++i) {
+        if (colWidths[i] < maxW) {
+          eligibleRatio += std::max(0.0, m_columns[i].widthRatio);
+        }
+      }
+      if (eligibleRatio > 1e-9) {
+        const int targetRem = rem;
+        for (int i = 0; i < colWidths.size() && rem > 0; ++i) {
+          if (colWidths[i] >= maxW) {
+            continue;
+          }
+          const int share = static_cast<int>(std::floor(
+              targetRem * (std::max(0.0, m_columns[i].widthRatio) / eligibleRatio)));
+          const int add = std::min({share, rem, maxW - colWidths[i]});
+          colWidths[i] += add;
+          rem -= add;
+          totalW += add;
+        }
+      }
+      // Distribute any remaining rounding pixels across columns with headroom.
+      while (rem > 0) {
+        int addedAny = 0;
+        for (int i = static_cast<int>(colWidths.size()) - 1; i >= 0 && rem > 0; --i) {
+          if (colWidths[i] < maxW) {
+            ++colWidths[i];
+            ++totalW;
+            --rem;
+            ++addedAny;
+          }
+        }
+        if (addedAny == 0) {
+          break;
+        }
       }
     }
 
@@ -811,6 +907,19 @@ DetachedPane WorklaneModel::detachPane(quint64 paneId) {
     beginRemoveRows(QModelIndex(), loc.colIdx, loc.colIdx);
     m_columns.removeAt(loc.colIdx);
     endRemoveRows();
+
+    if (m_columns.size() >= 2) {
+      double totalRatio = 0.0;
+      for (const ColumnEntry &c : m_columns) {
+        totalRatio += std::max(0.0, c.widthRatio);
+      }
+      if (totalRatio > 1e-9 && totalRatio < 1.0 - 1e-6) {
+        const double scale = 1.0 / totalRatio;
+        for (ColumnEntry &c : m_columns) {
+          c.widthRatio = std::clamp(c.widthRatio * scale, 0.0, 1.0);
+        }
+      }
+    }
   } else {
     equalizeColumnLocked(loc.colIdx);
     const QModelIndex colMi = index(loc.colIdx, 0);

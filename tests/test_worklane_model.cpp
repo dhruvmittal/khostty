@@ -417,6 +417,64 @@ private slots:
     QCOMPARE(resetSpy.count(), 1);
     QCOMPARE(rebuiltSpy.count(), 1);
   }
+
+  void testNeighborTakeoverAndNoRightGap() {
+    WorklaneModel wl(nullptr, QString(), makeStubSession);
+    wl.setViewportSize(1400, 600);
+
+    const quint64 c0 = wl.activePaneId();
+    const quint64 c1 = wl.addColumn();
+    QVERIFY(c0 != 0 && c1 != 0);
+
+    const int sep = wl.separatorWidth();
+    auto totalWidth = [&]() {
+      int sum = wl.columnCount() * sep;
+      for (int i = 0; i < wl.columnCount(); ++i) {
+        sum += wl.columnWidth(i);
+      }
+      return sum;
+    };
+
+    // Shrinking Col 0 transfers width to Col 1 with zero right gap.
+    wl.setColumnWidth(0, 320);
+    QCOMPARE(wl.columnWidth(0), 320);
+    QCOMPARE(totalWidth(), 1400);
+    QCOMPARE(wl.canvasWidth(), 1400);
+
+    // Growing Col 0 back shrinks Col 1 cleanly without spawning overflow.
+    wl.setColumnWidth(0, 700);
+    QCOMPARE(wl.columnWidth(0), 700);
+    QCOMPARE(totalWidth(), 1400);
+    QCOMPARE(wl.canvasWidth(), 1400);
+
+    // Growing Col 0 past Col 1's minColumnWidth transitions smoothly into overflow.
+    const int maxW = WorklaneModel::maxColumnWidth(1400);
+    wl.setColumnWidth(0, maxW);
+    QCOMPARE(wl.columnWidth(0), maxW);
+    QVERIFY(totalWidth() > 1400);
+    QCOMPARE(wl.canvasWidth(), totalWidth());
+
+    // 3 columns at 1200 px: shrinking any column never leaves totalW < 1200.
+    wl.setViewportSize(1200, 600);
+    const quint64 c2 = wl.addColumn();
+    QVERIFY(c2 != 0);
+    wl.equalizeSplits();
+    QCOMPARE(totalWidth(), 1200);
+
+    const int minW = WorklaneModel::minColumnWidth(1200);
+    wl.setColumnWidth(0, minW);
+    QVERIFY(totalWidth() >= 1200);
+    wl.setColumnWidth(1, minW);
+    QVERIFY(totalWidth() >= 1200);
+    wl.setColumnWidth(2, minW);
+    QVERIFY(totalWidth() >= 1200);
+
+    // Closing a column expands the remaining 2 columns to fill 1200 px with zero gap.
+    QVERIFY(wl.closePane(c2));
+    QCOMPARE(wl.columnCount(), 2);
+    QCOMPARE(totalWidth(), 1200);
+    QCOMPARE(wl.canvasWidth(), 1200);
+  }
 };
 
 QTEST_MAIN(TestWorklaneModel)
