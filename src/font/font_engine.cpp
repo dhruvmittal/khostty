@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 
 namespace khostty::font {
 
@@ -36,7 +37,7 @@ constexpr uint32_t kVariationText = 0xFE0Eu;  // VS15
 constexpr uint32_t kVariationEmoji = 0xFE0Fu; // VS16
 constexpr uint64_t kSpriteFontId = 0xFFFF'FFFF'FFFF'FF00ULL;
 
-bool hasLigatureTrigger(char ch) noexcept {
+bool isLigatureTrigger(char ch) noexcept {
     switch (ch) {
     case '!': case '#': case '$': case '%': case '&': case '*':
     case '+': case '-': case '.': case '/': case ':': case ';':
@@ -162,6 +163,39 @@ void registerBundledFonts(FcConfig* fcConfig) {
     }
 }
 
+struct SharedFcState {
+    std::mutex mutex;
+    FcConfig* config = nullptr;
+    bool initialized = false;
+};
+
+SharedFcState& sharedFc() {
+    static SharedFcState state;
+    return state;
+}
+
+// Caller must hold sharedFc().mutex.
+FcConfig* ensureSharedFcConfigLocked() {
+    auto& state = sharedFc();
+    if (!state.initialized) {
+        state.config = FcConfigReference(nullptr);
+        if (!state.config) {
+            state.config = FcInitLoadConfigAndFonts();
+        }
+        registerBundledFonts(state.config);
+        state.initialized = true;
+    }
+    return state.config;
+}
+
+struct MatchedFontInfo {
+    QString filePath;
+    int index = 0;
+    FcHintSettings hint{};
+    QString familyName;
+    bool valid = false;
+};
+
 } // namespace
 
 FontEngine::FontEngine() {
@@ -172,8 +206,10 @@ FontEngine::FontEngine() {
         FT_Property_Set(m_ftLibrary, "cff", "no-stem-darkening", &noStemDarkening);
         FT_Property_Set(m_ftLibrary, "autofitter", "no-stem-darkening", &noStemDarkening);
     }
-    m_fcConfig = FcInitLoadConfigAndFonts();
-    registerBundledFonts(m_fcConfig);
+    {
+        std::lock_guard<std::mutex> lock(sharedFc().mutex);
+        (void)ensureSharedFcConfigLocked();
+    }
     m_hbBuffer = hb_buffer_create();
 }
 
@@ -183,10 +219,7 @@ FontEngine::~FontEngine() {
         hb_buffer_destroy(m_hbBuffer);
         m_hbBuffer = nullptr;
     }
-    if (m_fcConfig) {
-        FcConfigDestroy(m_fcConfig);
-        m_fcConfig = nullptr;
-    }
+    // Shared process-wide FcConfig is intentionally NOT destroyed per window.
     if (m_ftLibrary) {
         FT_Done_FreeType(m_ftLibrary);
         m_ftLibrary = nullptr;
@@ -365,7 +398,7 @@ void FontEngine::applyFaceSize(LoadedFace& face) {
     if (face.hbFont) {
         hb_ft_font_changed(face.hbFont);
     }
-    face.rawFont = QRawFont(face.filePath, static_cast<qreal>(targetPx));
+    // Lazy QRawFont: constructed/refreshed only in rasterizeColrV1Fallback().
 }
 
 void FontEngine::ensureAsciiTable(LoadedFace& face) {
@@ -375,13 +408,14 @@ void FontEngine::ensureAsciiTable(LoadedFace& face) {
     for (uint32_t cp = 0; cp < 128; ++cp) {
         face.asciiGlyphIds[cp] = FT_Get_Char_Index(face.ftFace, cp);
     }
+    face.asciiAtlasRegions.fill({});
+    face.asciiAtlasGeneration = m_atlas.generation();
+    face.asciiCellWidthPx = static_cast<uint16_t>(m_metrics.cellWidthPx);
+    face.asciiCellHeightPx = static_cast<uint16_t>(m_metrics.cellHeightPx);
     face.asciiTableReady = true;
 }
 
 FontEngine::LoadedFace* FontEngine::resolvePrimaryFace(FontStyle style) {
-    if (!m_fcConfig) {
-        return nullptr;
-    }
     FcPattern* pat = FcPatternCreate();
     if (!pat) {
         return nullptr;
@@ -396,28 +430,33 @@ FontEngine::LoadedFace* FontEngine::resolvePrimaryFace(FontStyle style) {
     FcPatternAddInteger(pat, FC_WEIGHT, bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR);
     FcPatternAddInteger(pat, FC_SLANT, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
 
-    FcConfigSubstitute(m_fcConfig, pat, FcMatchPattern);
-    FcDefaultSubstitute(pat);
-
-    FcResult result = FcResultMatch;
-    FcPattern* match = FcFontMatch(m_fcConfig, pat, &result);
+    MatchedFontInfo info{};
+    {
+        std::lock_guard<std::mutex> lock(sharedFc().mutex);
+        FcConfig* fc = ensureSharedFcConfigLocked();
+        if (fc) {
+            FcConfigSubstitute(fc, pat, FcMatchPattern);
+            FcDefaultSubstitute(pat);
+            FcResult result = FcResultMatch;
+            FcPattern* match = FcFontMatch(fc, pat, &result);
+            if (match) {
+                FcChar8* file = nullptr;
+                if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
+                    info.filePath = QString::fromUtf8(reinterpret_cast<const char*>(file));
+                    FcPatternGetInteger(match, FC_INDEX, 0, &info.index);
+                    info.hint = extractHintSettings(match);
+                    info.familyName = extractPatternFamily(match);
+                    info.valid = true;
+                }
+                FcPatternDestroy(match);
+            }
+        }
+    }
     FcPatternDestroy(pat);
-    if (!match) {
+    if (!info.valid) {
         return nullptr;
     }
-
-    FcChar8* file = nullptr;
-    int index = 0;
-    LoadedFace* loaded = nullptr;
-    if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
-        FcPatternGetInteger(match, FC_INDEX, 0, &index);
-        loaded = loadFaceFromFile(QString::fromUtf8(reinterpret_cast<const char*>(file)),
-                                  index,
-                                  extractHintSettings(match),
-                                  extractPatternFamily(match));
-    }
-    FcPatternDestroy(match);
-    return loaded;
+    return loadFaceFromFile(info.filePath, info.index, info.hint, info.familyName);
 }
 
 QString FontEngine::resolvedFallbackFamily(uint32_t cp, FontStyle style) {
@@ -426,9 +465,6 @@ QString FontEngine::resolvedFallbackFamily(uint32_t cp, FontStyle style) {
 }
 
 FontEngine::LoadedFace* FontEngine::resolveNerdFallbackFace(uint32_t cp, FontStyle style) {
-    if (!m_fcConfig) {
-        return nullptr;
-    }
     const bool bold = (style == FontStyle::Bold || style == FontStyle::BoldItalic);
     const bool italic = (style == FontStyle::Italic || style == FontStyle::BoldItalic);
 
@@ -443,32 +479,37 @@ FontEngine::LoadedFace* FontEngine::resolveNerdFallbackFace(uint32_t cp, FontSty
         FcPatternAddInteger(pat, FC_WEIGHT, bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR);
         FcPatternAddInteger(pat, FC_SLANT, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
 
-        FcConfigSubstitute(m_fcConfig, pat, FcMatchPattern);
-        FcDefaultSubstitute(pat);
-
-        FcResult result = FcResultMatch;
-        FcPattern* match = FcFontMatch(m_fcConfig, pat, &result);
+        MatchedFontInfo info{};
+        {
+            std::lock_guard<std::mutex> lock(sharedFc().mutex);
+            FcConfig* fc = ensureSharedFcConfigLocked();
+            if (fc) {
+                FcConfigSubstitute(fc, pat, FcMatchPattern);
+                FcDefaultSubstitute(pat);
+                FcResult result = FcResultMatch;
+                FcPattern* match = FcFontMatch(fc, pat, &result);
+                if (match) {
+                    const QString matchedFamily = extractPatternFamily(match);
+                    FcChar8* file = nullptr;
+                    if (matchedFamily.contains(QStringLiteral("Symbols Nerd Font"), Qt::CaseInsensitive) &&
+                        FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
+                        info.filePath = QString::fromUtf8(reinterpret_cast<const char*>(file));
+                        FcPatternGetInteger(match, FC_INDEX, 0, &info.index);
+                        info.hint = extractHintSettings(match);
+                        info.familyName = matchedFamily;
+                        info.valid = true;
+                    }
+                    FcPatternDestroy(match);
+                }
+            }
+        }
         FcCharSetDestroy(cs);
         FcPatternDestroy(pat);
-        if (!match) {
-            continue;
-        }
-
-        const QString matchedFamily = extractPatternFamily(match);
-        FcChar8* file = nullptr;
-        int index = 0;
-        LoadedFace* candidate = nullptr;
-        if (matchedFamily.contains(QStringLiteral("Symbols Nerd Font"), Qt::CaseInsensitive) &&
-            FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
-            FcPatternGetInteger(match, FC_INDEX, 0, &index);
-            candidate = loadFaceFromFile(QString::fromUtf8(reinterpret_cast<const char*>(file)),
-                                         index,
-                                         extractHintSettings(match),
-                                         matchedFamily);
-        }
-        FcPatternDestroy(match);
-        if (candidate && FT_Get_Char_Index(candidate->ftFace, cp) != 0) {
-            return candidate;
+        if (info.valid) {
+            LoadedFace* candidate = loadFaceFromFile(info.filePath, info.index, info.hint, info.familyName);
+            if (candidate && FT_Get_Char_Index(candidate->ftFace, cp) != 0) {
+                return candidate;
+            }
         }
     }
 
@@ -483,62 +524,66 @@ FontEngine::LoadedFace* FontEngine::resolveNerdFallbackFace(uint32_t cp, FontSty
     FcPatternAddInteger(pat, FC_WEIGHT, bold ? FC_WEIGHT_BOLD : FC_WEIGHT_REGULAR);
     FcPatternAddInteger(pat, FC_SLANT, italic ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
 
-    FcConfigSubstitute(m_fcConfig, pat, FcMatchPattern);
-    FcDefaultSubstitute(pat);
-
-    FcResult result = FcResultMatch;
-    FcFontSet* fs = FcFontSort(m_fcConfig, pat, FcTrue, nullptr, &result);
-    if (fs) {
-        LoadedFace* secondaryNerd = nullptr;
-        for (int j = 0; j < fs->nfont; ++j) {
-            FcPattern* fontPat = fs->fonts[j];
-            const QString fam = extractPatternFamily(fontPat);
-            if (!fam.contains(QStringLiteral("Nerd Font"), Qt::CaseInsensitive)) {
-                continue;
-            }
-            FcCharSet* fontCs = nullptr;
-            if (FcPatternGetCharSet(fontPat, FC_CHARSET, 0, &fontCs) != FcResultMatch ||
-                !fontCs || !FcCharSetHasChar(fontCs, cp)) {
-                continue;
-            }
-            FcPattern* prepared = FcFontRenderPrepare(m_fcConfig, pat, fontPat);
-            FcChar8* file = nullptr;
-            int index = 0;
-            LoadedFace* candidate = nullptr;
-            if (prepared && FcPatternGetString(prepared, FC_FILE, 0, &file) == FcResultMatch && file) {
-                FcPatternGetInteger(prepared, FC_INDEX, 0, &index);
-                candidate = loadFaceFromFile(QString::fromUtf8(reinterpret_cast<const char*>(file)),
-                                             index,
-                                             extractHintSettings(prepared),
-                                             extractPatternFamily(prepared));
-            }
-            if (prepared) {
-                FcPatternDestroy(prepared);
-            }
-            if (!candidate || FT_Get_Char_Index(candidate->ftFace, cp) == 0) {
-                continue;
-            }
-            if (fam.contains(QStringLiteral("Mono"), Qt::CaseInsensitive) ||
-                fam.contains(QStringLiteral("Symbols"), Qt::CaseInsensitive)) {
+    std::vector<std::pair<bool, MatchedFontInfo>> candidates;
+    {
+        std::lock_guard<std::mutex> lock(sharedFc().mutex);
+        FcConfig* fc = ensureSharedFcConfigLocked();
+        if (fc) {
+            FcConfigSubstitute(fc, pat, FcMatchPattern);
+            FcDefaultSubstitute(pat);
+            FcResult result = FcResultMatch;
+            FcFontSet* fs = FcFontSort(fc, pat, FcTrue, nullptr, &result);
+            if (fs) {
+                for (int j = 0; j < fs->nfont; ++j) {
+                    FcPattern* fontPat = fs->fonts[j];
+                    const QString fam = extractPatternFamily(fontPat);
+                    if (!fam.contains(QStringLiteral("Nerd Font"), Qt::CaseInsensitive)) {
+                        continue;
+                    }
+                    FcCharSet* fontCs = nullptr;
+                    if (FcPatternGetCharSet(fontPat, FC_CHARSET, 0, &fontCs) != FcResultMatch ||
+                        !fontCs || !FcCharSetHasChar(fontCs, cp)) {
+                        continue;
+                    }
+                    FcPattern* prepared = FcFontRenderPrepare(fc, pat, fontPat);
+                    if (!prepared) {
+                        continue;
+                    }
+                    FcChar8* file = nullptr;
+                    if (FcPatternGetString(prepared, FC_FILE, 0, &file) == FcResultMatch && file) {
+                        MatchedFontInfo info{};
+                        info.filePath = QString::fromUtf8(reinterpret_cast<const char*>(file));
+                        FcPatternGetInteger(prepared, FC_INDEX, 0, &info.index);
+                        info.hint = extractHintSettings(prepared);
+                        info.familyName = extractPatternFamily(prepared);
+                        info.valid = true;
+                        const bool isPreferred = fam.contains(QStringLiteral("Mono"), Qt::CaseInsensitive) ||
+                                                 fam.contains(QStringLiteral("Symbols"), Qt::CaseInsensitive);
+                        candidates.emplace_back(isPreferred, std::move(info));
+                    }
+                    FcPatternDestroy(prepared);
+                }
                 FcFontSetDestroy(fs);
-                FcCharSetDestroy(cs);
-                FcPatternDestroy(pat);
-                return candidate;
             }
-            if (!secondaryNerd) {
-                secondaryNerd = candidate;
-            }
-        }
-        FcFontSetDestroy(fs);
-        if (secondaryNerd) {
-            FcCharSetDestroy(cs);
-            FcPatternDestroy(pat);
-            return secondaryNerd;
         }
     }
     FcCharSetDestroy(cs);
     FcPatternDestroy(pat);
-    return nullptr;
+
+    LoadedFace* secondaryNerd = nullptr;
+    for (const auto& [isPreferred, info] : candidates) {
+        LoadedFace* candidate = loadFaceFromFile(info.filePath, info.index, info.hint, info.familyName);
+        if (!candidate || FT_Get_Char_Index(candidate->ftFace, cp) == 0) {
+            continue;
+        }
+        if (isPreferred) {
+            return candidate;
+        }
+        if (!secondaryNerd) {
+            secondaryNerd = candidate;
+        }
+    }
+    return secondaryNerd;
 }
 
 FontEngine::LoadedFace* FontEngine::resolveFallbackFace(uint32_t cp,
@@ -565,11 +610,6 @@ FontEngine::LoadedFace* FontEngine::resolveFallbackFace(uint32_t cp,
             m_fallbackCache.insert(cacheKey, primary);
             return primary;
         }
-    }
-
-    if (!m_fcConfig) {
-        m_fallbackCache.insert(cacheKey, primary);
-        return primary;
     }
 
     // Prioritize Nerd Font faces for PUA icons.
@@ -605,29 +645,37 @@ FontEngine::LoadedFace* FontEngine::resolveFallbackFace(uint32_t cp,
         FcPatternAddString(pat, FC_FAMILY, reinterpret_cast<const FcChar8*>(famBytes.constData()));
     }
 
-    FcConfigSubstitute(m_fcConfig, pat, FcMatchPattern);
-    FcDefaultSubstitute(pat);
-
-    FcResult result = FcResultMatch;
-    FcPattern* match = FcFontMatch(m_fcConfig, pat, &result);
+    MatchedFontInfo info{};
+    {
+        std::lock_guard<std::mutex> lock(sharedFc().mutex);
+        FcConfig* fc = ensureSharedFcConfigLocked();
+        if (fc) {
+            FcConfigSubstitute(fc, pat, FcMatchPattern);
+            FcDefaultSubstitute(pat);
+            FcResult result = FcResultMatch;
+            FcPattern* match = FcFontMatch(fc, pat, &result);
+            if (match) {
+                FcChar8* file = nullptr;
+                if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
+                    info.filePath = QString::fromUtf8(reinterpret_cast<const char*>(file));
+                    FcPatternGetInteger(match, FC_INDEX, 0, &info.index);
+                    info.hint = extractHintSettings(match);
+                    info.familyName = extractPatternFamily(match);
+                    info.valid = true;
+                }
+                FcPatternDestroy(match);
+            }
+        }
+    }
     FcCharSetDestroy(cs);
     FcPatternDestroy(pat);
 
     LoadedFace* loaded = primary;
-    if (match) {
-        FcChar8* file = nullptr;
-        int index = 0;
-        if (FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && file) {
-            FcPatternGetInteger(match, FC_INDEX, 0, &index);
-            LoadedFace* candidate = loadFaceFromFile(QString::fromUtf8(reinterpret_cast<const char*>(file)),
-                                                     index,
-                                                     extractHintSettings(match),
-                                                     extractPatternFamily(match));
-            if (candidate && FT_Get_Char_Index(candidate->ftFace, cp) != 0) {
-                loaded = candidate;
-            }
+    if (info.valid) {
+        LoadedFace* candidate = loadFaceFromFile(info.filePath, info.index, info.hint, info.familyName);
+        if (candidate && FT_Get_Char_Index(candidate->ftFace, cp) != 0) {
+            loaded = candidate;
         }
-        FcPatternDestroy(match);
     }
 
     m_fallbackCache.insert(cacheKey, loaded);
@@ -754,6 +802,11 @@ AtlasRegion FontEngine::rasterizeColrV1Fallback(LoadedFace& face,
                                                  const GlyphKey& key,
                                                  int maxW,
                                                  int maxH) {
+    const int targetPx = std::max(4, face.currentPixelSize);
+    if (!face.rawFont.isValid() || face.rawFontPixelSize != targetPx) {
+        face.rawFont = QRawFont(face.filePath, static_cast<qreal>(targetPx));
+        face.rawFontPixelSize = targetPx;
+    }
     if (!face.rawFont.isValid() || maxW <= 0 || maxH <= 0) {
         return {};
     }
@@ -1085,10 +1138,18 @@ void FontEngine::shapeRow(int rowY,
             continue;
         }
 
+        LoadedFace* const primaryForStyle = m_primaryFaces[static_cast<size_t>(c.fontStyle)];
+        LoadedFace* runFace = nullptr;
         bool preferText = false;
         bool preferColor = false;
-        detectVariationMode(c.codepoints, preferText, preferColor);
-        LoadedFace* runFace = resolveFallbackFace(firstCp, c.fontStyle, preferColor, preferText);
+        if (c.codepoints.size() == 1 && firstCp < 128 &&
+            primaryForStyle && primaryForStyle->asciiTableReady &&
+            (firstCp == ' ' || primaryForStyle->asciiGlyphIds[firstCp] != 0)) {
+            runFace = primaryForStyle;
+        } else {
+            detectVariationMode(c.codepoints, preferText, preferColor);
+            runFace = resolveFallbackFace(firstCp, c.fontStyle, preferColor, preferText);
+        }
         if (!runFace) {
             ++i;
             continue;
@@ -1099,8 +1160,9 @@ void FontEngine::shapeRow(int rowY,
         const size_t runStart = i;
         bool allPureAscii = true;
         bool anyLigatureTrigger = false;
+        bool prevWasLigatureTrigger = false;
         const bool runIsPua = isPuaCodepoint(firstCp);
-        const bool runHasPrimaryFace = (runFace == m_primaryFaces[static_cast<size_t>(c.fontStyle)]);
+        const bool runHasPrimaryFace = (runFace == primaryForStyle);
 
         while (i < cells.size()) {
             const CellInput& cur = cells[i];
@@ -1127,32 +1189,73 @@ void FontEngine::shapeRow(int rowY,
                     break;
                 }
             }
-            bool pt = false;
-            bool pc = false;
-            detectVariationMode(cur.codepoints, pt, pc);
-            LoadedFace* curFace = resolveFallbackFace(cur.codepoints[0], cur.fontStyle, pc, pt);
+
+            const bool isSingleAscii = (cur.codepoints.size() == 1 && cur.codepoints[0] < 128);
+            LoadedFace* curFace = nullptr;
+            if (isSingleAscii && runHasPrimaryFace && runFace->asciiTableReady &&
+                (cur.codepoints[0] == ' ' || runFace->asciiGlyphIds[cur.codepoints[0]] != 0)) {
+                curFace = runFace;
+            } else {
+                bool pt = false;
+                bool pc = false;
+                detectVariationMode(cur.codepoints, pt, pc);
+                curFace = resolveFallbackFace(cur.codepoints[0], cur.fontStyle, pc, pt);
+            }
             if (curFace != runFace) {
                 break;
             }
-            if (cur.codepoints.size() != 1 || cur.codepoints[0] >= 128) {
+            if (!isSingleAscii) {
                 allPureAscii = false;
-            } else if (m_ligaturesEnabled && hasLigatureTrigger(static_cast<char>(cur.codepoints[0]))) {
-                anyLigatureTrigger = true;
+                prevWasLigatureTrigger = false;
+            } else if (m_ligaturesEnabled) {
+                const bool trig = isLigatureTrigger(static_cast<char>(cur.codepoints[0]));
+                // Require two adjacent trigger chars so single '.', '/', '-', '_', ':' stay fast.
+                if (trig && prevWasLigatureTrigger) {
+                    anyLigatureTrigger = true;
+                }
+                prevWasLigatureTrigger = trig;
             }
             ++i;
         }
 
         const size_t runEnd = i;
 
-        // 15-line ASCII fast-path (direct glyph-ID table, zero HarfBuzz shaping overhead).
+        // ASCII fast-path (flat 128-entry glyph-ID + atlas cache, zero QHash/HarfBuzz overhead).
         if (allPureAscii && runHasPrimaryFace && runFace->asciiTableReady && !anyLigatureTrigger) {
+            const uint16_t curCellW = static_cast<uint16_t>(m_metrics.cellWidthPx);
+            const uint16_t curCellH = static_cast<uint16_t>(m_metrics.cellHeightPx);
+            if (runFace->asciiAtlasGeneration != m_atlas.generation() ||
+                runFace->asciiCellWidthPx != curCellW ||
+                runFace->asciiCellHeightPx != curCellH) {
+                runFace->asciiAtlasRegions.fill({});
+                runFace->asciiAtlasGeneration = m_atlas.generation();
+                runFace->asciiCellWidthPx = curCellW;
+                runFace->asciiCellHeightPx = curCellH;
+            }
             for (size_t k = runStart; k < runEnd; ++k) {
                 const CellInput& cur = cells[k];
                 const uint32_t cp = cur.codepoints[0];
                 if (cp == ' ') continue;
                 const uint32_t gid = runFace->asciiGlyphIds[cp];
                 if (gid == 0) continue;
-                const AtlasRegion region = ensureGlyphRasterized(*runFace, gid, cp, cur.spanCells, false);
+                AtlasRegion region{};
+                if (cur.spanCells == 1) {
+                    region = runFace->asciiAtlasRegions[cp];
+                    if (!region.valid) {
+                        region = ensureGlyphRasterized(*runFace, gid, cp, 1, false);
+                        if (region.valid) {
+                            if (runFace->asciiAtlasGeneration != m_atlas.generation()) {
+                                runFace->asciiAtlasRegions.fill({});
+                                runFace->asciiAtlasGeneration = m_atlas.generation();
+                                runFace->asciiCellWidthPx = curCellW;
+                                runFace->asciiCellHeightPx = curCellH;
+                            }
+                            runFace->asciiAtlasRegions[cp] = region;
+                        }
+                    }
+                } else {
+                    region = ensureGlyphRasterized(*runFace, gid, cp, cur.spanCells, false);
+                }
                 if (!region.valid || region.w == 0 || region.h == 0) continue;
                 ShapedGlyph sg{};
                 sg.posX = static_cast<float>(cur.col) * cellW + static_cast<float>(region.bearingX);

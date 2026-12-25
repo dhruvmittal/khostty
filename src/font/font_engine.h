@@ -107,12 +107,17 @@ private:
         FT_Face ftFace = nullptr;
         hb_font_t* hbFont = nullptr;
         QRawFont rawFont;
+        int rawFontPixelSize = 0;
         FcHintSettings hint{};
         bool isColor = false;
         bool isBitmapOnly = false;
         int currentPixelSize = 0;
         int selectedStrike = -1;
         std::array<uint32_t, 128> asciiGlyphIds{};
+        std::array<AtlasRegion, 128> asciiAtlasRegions{};
+        uint64_t asciiAtlasGeneration = 0;
+        uint16_t asciiCellWidthPx = 0;
+        uint16_t asciiCellHeightPx = 0;
         bool asciiTableReady = false;
     };
 
@@ -143,7 +148,6 @@ private:
     int32_t loadFlagsForFace(const LoadedFace& face, bool forceColor) const;
 
     FT_Library m_ftLibrary = nullptr;
-    FcConfig* m_fcConfig = nullptr;
     hb_buffer_t* m_hbBuffer = nullptr;
 
     QString m_family = QStringLiteral("monospace");

@@ -345,6 +345,101 @@ private slots:
                                 .arg(narrowGlyphs[0].widthPx)));
         QVERIFY(narrowGlyphs[0].heightPx <= cellH);
     }
+
+    void singlePunctuationUsesAsciiFastPathAndAdjacentTriggersLigature() {
+        FontEngine engine;
+        engine.configure(QStringLiteral("Fira Code"), 12.0, 1.0);
+        engine.setLigaturesEnabled(true);
+
+        const auto shapeString = [&](const QByteArray& text) {
+            std::vector<CellInput> row;
+            for (int i = 0; i < text.size(); ++i) {
+                CellInput c{};
+                c.col = static_cast<uint16_t>(i);
+                c.spanCells = 1;
+                c.runKey = 1;
+                c.codepoints.append(static_cast<uint32_t>(text[i]));
+                row.push_back(std::move(c));
+            }
+            std::vector<ShapedGlyph> glyphs;
+            engine.shapeRow(0, row, glyphs);
+            return glyphs;
+        };
+
+        // Single '.', '/', '-', '_', ':' MUST stay on the ASCII fast path.
+        const auto singlePunct = shapeString("a.b/c-d_e:f");
+        QCOMPARE(singlePunct.size(), size_t(11));
+        for (const auto& g : singlePunct) {
+            QCOMPARE(g.usedFastPath, uint8_t(1));
+        }
+
+        // Adjacent trigger pairs MUST route through HarfBuzz ligature shaping.
+        for (const QByteArray& pair : {QByteArray("->"), QByteArray("!="), QByteArray("::"), QByteArray("//")}) {
+            const auto glyphs = shapeString(pair);
+            QVERIFY2(!glyphs.empty(), qPrintable(QStringLiteral("No glyphs for %1").arg(QLatin1String(pair))));
+            QCOMPARE(glyphs[0].usedFastPath, uint8_t(0));
+        }
+    }
+
+    void asciiAtlasCacheInvalidatesOnReset() {
+        FontEngine engine;
+        engine.configure(QStringLiteral("monospace"), 12.0, 1.0);
+
+        std::vector<CellInput> row;
+        for (int i = 0; i < 3; ++i) {
+            CellInput c{};
+            c.col = static_cast<uint16_t>(i);
+            c.spanCells = 1;
+            c.runKey = 1;
+            c.codepoints.append(static_cast<uint32_t>('A' + i));
+            row.push_back(std::move(c));
+        }
+
+        std::vector<ShapedGlyph> before;
+        engine.shapeRow(0, row, before);
+        QCOMPARE(before.size(), size_t(3));
+        QCOMPARE(before[0].usedFastPath, uint8_t(1));
+        QVERIFY(engine.atlas().entryCount() >= 3);
+
+        // Reset atlas and verify reshape re-inserts glyphs instead of serving stale cache entries.
+        const uint64_t genBefore = engine.atlas().generation();
+        engine.atlas().reset();
+        QVERIFY(engine.atlas().generation() > genBefore);
+        QCOMPARE(engine.atlas().entryCount(), size_t(0));
+
+        std::vector<ShapedGlyph> after;
+        engine.shapeRow(0, row, after);
+        QCOMPARE(after.size(), size_t(3));
+        QCOMPARE(after[0].usedFastPath, uint8_t(1));
+        QVERIFY(engine.atlas().entryCount() >= 3);
+        QCOMPARE(after[0].atlasW, before[0].atlasW);
+        QCOMPARE(after[0].atlasH, before[0].atlasH);
+    }
+
+    void sharedFcConfigAndLazyRawFontAcrossEngines() {
+        FontEngine first;
+        first.configure(QStringLiteral("JetBrains Mono"), 12.0, 1.0);
+        const QString puaFirst = first.resolvedFallbackFamily(0xF313u);
+        QVERIFY(puaFirst.contains(QStringLiteral("Nerd Font"), Qt::CaseInsensitive));
+
+        // Second FontEngine reuses the shared process-wide FcConfig cleanly and shapes
+        // monochrome ASCII without needing eager QRawFont construction.
+        FontEngine second;
+        second.configure(QStringLiteral("JetBrains Mono"), 12.0, 1.5);
+        const QString puaSecond = second.resolvedFallbackFamily(0xF313u);
+        QCOMPARE(puaSecond, puaFirst);
+
+        CellInput ch{};
+        ch.col = 0;
+        ch.spanCells = 1;
+        ch.runKey = 1;
+        ch.codepoints.append('M');
+        std::vector<ShapedGlyph> glyphs;
+        second.shapeRow(0, {ch}, glyphs);
+        QCOMPARE(glyphs.size(), size_t(1));
+        QCOMPARE(glyphs[0].usedFastPath, uint8_t(1));
+        QVERIFY(glyphs[0].atlasW > 0 && glyphs[0].atlasH > 0);
+    }
 };
 
 QTEST_MAIN(TestFontEngine)
