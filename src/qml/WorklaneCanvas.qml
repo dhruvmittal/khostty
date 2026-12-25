@@ -80,6 +80,16 @@ Item {
 
     Connections {
         target: canvasRoot.worklaneModel
+        function onActivePaneChanged(paneId) {
+            if (paneId === 0) {
+                return
+            }
+            const ctrl = canvasRoot.controller
+            if (ctrl && (ctrl.searchVisible || ctrl.paletteVisible || ctrl.preferencesVisible || ctrl.confirmDialogVisible)) {
+                return
+            }
+            Qt.callLater(canvasRoot.focusActivePane)
+        }
         function onEnsurePaneVisibleRequested(paneId) {
             Qt.callLater(function() {
                 canvasRoot.ensurePaneVisible(paneId)

@@ -464,6 +464,85 @@ private slots:
         QVERIFY2(captured.isEmpty(), qPrintable(captured.join(QLatin1Char('\n'))));
         window->close();
     }
+
+    void testClosingSplitFocusesSurvivingPane() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        auto sharedCfg = KSharedConfig::openConfig(tmp.filePath(QStringLiteral("khosttyrc")),
+                                                   KConfig::SimpleConfig);
+        khostty::KhosttyConfig cfg(sharedCfg);
+        khostty::ActionRegistry actions(sharedCfg);
+        AppMenuWatcher watcher;
+        watcher.setAvailableOverride(false);
+
+        AppController ctrl(&cfg, &actions, &watcher, /*spawnPtys=*/false);
+        ctrl.workspace()->setSessionFactory([](const QString&) {
+            return khostty::vt::TerminalSession::create(nullptr, 80, 24, 9, 18);
+        });
+        ctrl.workspace()->createTab(QString(), tmp.path());
+        ctrl.workspace()->closeTab(0);
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty(QStringLiteral("appController"), &ctrl);
+        engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Khostty/MainWindow.qml")));
+        QVERIFY2(!engine.rootObjects().isEmpty(), "MainWindow.qml failed to load");
+        auto* window = qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+        QVERIFY(window != nullptr);
+        QCoreApplication::processEvents();
+
+        QVERIFY(ctrl.triggerAction(QStringLiteral("new_split_right")));
+        QCoreApplication::processEvents();
+
+        auto* wl = ctrl.workspace()->currentWorklane();
+        QVERIFY(wl != nullptr);
+        const QList<quint64> paneIds = wl->allPaneIds();
+        QCOMPARE(paneIds.size(), 2);
+        const quint64 firstPaneId = paneIds[0];
+        const quint64 secondPaneId = paneIds[1];
+
+        // Focus second pane, then close it via closePane() (exact Ctrl+D / childExited path).
+        wl->setActivePane(secondPaneId);
+        QCoreApplication::processEvents();
+        QCOMPARE(wl->activePaneId(), secondPaneId);
+
+        wl->closePane(secondPaneId);
+        QCoreApplication::processEvents();
+        QCoreApplication::processEvents();
+
+        QCOMPARE(wl->activePaneId(), firstPaneId);
+
+        std::function<TerminalPaneItem*(QQuickItem*)> findPaneItem = [&](QQuickItem* root) -> TerminalPaneItem* {
+            if (!root) {
+                return nullptr;
+            }
+            if (auto* pane = qobject_cast<TerminalPaneItem*>(root)) {
+                if (pane->paneId() == firstPaneId) {
+                    return pane;
+                }
+            }
+            for (QQuickItem* child : root->childItems()) {
+                if (auto* found = findPaneItem(child)) {
+                    return found;
+                }
+            }
+            return nullptr;
+        };
+
+        auto* survivingPane = findPaneItem(window->contentItem());
+        QVERIFY(survivingPane != nullptr);
+        auto* focusItem = window->activeFocusItem();
+        QVERIFY(focusItem != nullptr);
+        bool focusInsideSurvivingPane = false;
+        for (QQuickItem* cur = focusItem; cur != nullptr; cur = cur->parentItem()) {
+            if (cur == survivingPane) {
+                focusInsideSurvivingPane = true;
+                break;
+            }
+        }
+        QVERIFY2(focusInsideSurvivingPane, "Surviving pane did not receive keyboard focus after closePane()");
+
+        window->close();
+    }
 };
 
 QTEST_MAIN(TestQmlShell)
