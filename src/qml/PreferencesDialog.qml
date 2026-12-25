@@ -3,27 +3,40 @@ import QtQuick.Controls as QQC2
 import QtQuick.Dialogs
 import QtQuick.Layouts
 
-QQC2.Dialog {
+QQC2.ApplicationWindow {
     id: prefsDialog
 
     property var controller: null
     property string shortcutFilterText: ""
 
     title: "Configure Khostty"
-    modal: true
-    anchors.centerIn: parent
-    width: Math.min(680, parent ? parent.width - 40 : 680)
-    height: Math.min(540, parent ? parent.height - 60 : 540)
+    flags: Qt.Dialog
+    modality: Qt.NonModal
+    width: 680
+    height: 540
+    minimumWidth: 560
+    minimumHeight: 440
     visible: controller ? controller.preferencesVisible : false
-    standardButtons: QQC2.Dialog.Close
-    padding: 0
 
-    onClosed: {
+    onVisibleChanged: {
+        if (visible) {
+            raise()
+            requestActivate()
+        }
+    }
+
+    onClosing: {
         if (controller) {
             controller.config.save()
             controller.preferencesVisible = false
         }
         shortcutFilterText = ""
+    }
+
+    Shortcut {
+        sequence: StandardKey.Cancel
+        enabled: prefsDialog.visible
+        onActivated: prefsDialog.close()
     }
 
     readonly property int currentTab: controller ? controller.preferencesTab : 0
@@ -146,7 +159,8 @@ QQC2.Dialog {
         }
     }
 
-    contentItem: RowLayout {
+    RowLayout {
+        anchors.fill: parent
         spacing: 0
 
         // Left Plasma KCM-style sidebar navigation
@@ -758,6 +772,39 @@ QQC2.Dialog {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    footer: Rectangle {
+        implicitHeight: 46
+        color: Qt.rgba(palette.windowText.r, palette.windowText.g, palette.windowText.b, 0.03)
+
+        Rectangle {
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 1
+            color: Qt.rgba(palette.windowText.r, palette.windowText.g, palette.windowText.b, 0.12)
+        }
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 14
+            anchors.rightMargin: 12
+            spacing: 8
+
+            QQC2.Label {
+                text: "Changes apply live"
+                opacity: 0.6
+                font.pixelSize: 11
+            }
+
+            Item { Layout.fillWidth: true }
+
+            QQC2.Button {
+                text: "Close"
+                onClicked: prefsDialog.close()
             }
         }
     }

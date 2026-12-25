@@ -516,10 +516,10 @@ QQC2.ApplicationWindow {
             controller: appController
         }
 
-        // Preferences Dialog
+        // Preferences Window (non-modal top-level dialog window)
         PreferencesDialog {
             id: preferencesDialog
-            parent: rootContent
+            transientParent: root
             controller: appController
         }
 
