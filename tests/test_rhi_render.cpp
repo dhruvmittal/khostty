@@ -15,6 +15,7 @@
 #include <QQuickRenderTarget>
 #include <QQuickWindow>
 #include <QTest>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <cmath>
@@ -481,6 +482,517 @@ private slots:
         }
         QVERIFY2(brightPixels >= 10,
                  qPrintable(QStringLiteral("Expected >= 10 bright glyph pixels in top band, got %1").arg(brightPixels)));
+    }
+
+    void cursorBlinkTimerGating() {
+        auto rhi = createHeadlessRhi();
+        if (!rhi) {
+            QSKIP("No headless Vulkan/lavapipe or OpenGLES2/llvmpipe driver available in sandbox");
+        }
+        if (!rhi->isFeatureSupported(QRhi::Instancing)) {
+            QSKIP("Headless QRhi backend does not support instanced drawing");
+        }
+
+        const QSize rtSize(160, 80);
+        std::unique_ptr<QRhiTexture> colorTex(
+            rhi->newTexture(QRhiTexture::RGBA8, rtSize, 1,
+                            QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        QVERIFY(colorTex->create());
+        std::unique_ptr<QRhiRenderBuffer> dsBuf(
+            rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, rtSize, 1));
+        QVERIFY(dsBuf->create());
+        QRhiTextureRenderTargetDescription rtDesc(QRhiColorAttachment(colorTex.get()));
+        rtDesc.setDepthStencilBuffer(dsBuf.get());
+        std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget(rtDesc));
+        std::unique_ptr<QRhiRenderPassDescriptor> rpDesc(rt->newCompatibleRenderPassDescriptor());
+        rt->setRenderPassDescriptor(rpDesc.get());
+        QVERIFY(rt->create());
+
+        const auto api = (rhi->backend() == QRhi::Vulkan)
+                             ? QSGRendererInterface::Vulkan
+                             : QSGRendererInterface::OpenGL;
+        QQuickWindow::setSceneGraphBackend(QStringLiteral("rhi"));
+        QQuickWindow::setGraphicsApi(api);
+        QQuickRenderControl rc;
+        QQuickWindow window(&rc);
+        window.setGraphicsDevice(QQuickGraphicsDevice::fromRhi(rhi.get()));
+        window.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(rt.get()));
+        window.resize(rtSize);
+        window.show();
+        window.requestActivate();
+        QCoreApplication::processEvents();
+        QVERIFY(rc.initialize());
+
+        TerminalItem item(window.contentItem());
+        item.setSize(QSizeF(rtSize.width(), rtSize.height()));
+        item.forceActiveFocus();
+        QCoreApplication::processEvents();
+        QVERIFY(item.hasActiveFocus());
+
+        // Both m_blinkTimer and m_blinkIdleTimer are parented to TerminalItem.
+        const auto childTimers = item.findChildren<QTimer*>();
+        QVERIFY2(childTimers.size() >= 2,
+                 qPrintable(QStringLiteral("Expected >= 2 child QTimers, got %1").arg(childTimers.size())));
+
+        auto* rawT = new NullTransport();
+        auto session = khostty::vt::TerminalSession::create(
+            std::unique_ptr<khostty::vt::ITerminalTransport>(rawT), 40, 10, 9, 18);
+        item.setSession(session);
+
+        const auto renderFrame = [&]() {
+            QCoreApplication::processEvents();
+            rc.polishItems();
+            rc.beginFrame();
+            rc.sync();
+            rc.render();
+            rc.endFrame();
+            QCoreApplication::processEvents();
+        };
+
+        // 1. Visible + blinking block cursor starts both timers when focused & unoccluded.
+        session->processVtBytes("\x1b[?25h\x1b[1 q");
+        renderFrame();
+        QVERIFY(item.cursorShouldBlink());
+        QVERIFY(item.isBlinkTimerActive());
+        QVERIFY(item.isBlinkIdleTimerActive());
+
+        // 2. Hidden cursor (\e[?25l) stops both timers.
+        session->processVtBytes("\x1b[?25l");
+        renderFrame();
+        QVERIFY(!item.cursorShouldBlink());
+        QVERIFY(!item.isBlinkTimerActive());
+        QVERIFY(!item.isBlinkIdleTimerActive());
+
+        // 3. Re-enable visible blinking cursor restarts both timers.
+        session->processVtBytes("\x1b[?25h\x1b[1 q");
+        renderFrame();
+        QVERIFY(item.cursorShouldBlink());
+        QVERIFY(item.isBlinkTimerActive());
+        QVERIFY(item.isBlinkIdleTimerActive());
+
+        // 4. Steady cursor (\e[2 q) stops both timers.
+        session->processVtBytes("\x1b[2 q");
+        renderFrame();
+        QVERIFY(!item.cursorShouldBlink());
+        QVERIFY(!item.isBlinkTimerActive());
+        QVERIFY(!item.isBlinkIdleTimerActive());
+
+        // 5. Re-enable blink, then occlude -> stops both; unocclude -> restarts both.
+        session->processVtBytes("\x1b[?25h\x1b[1 q");
+        renderFrame();
+        QVERIFY(item.isBlinkTimerActive());
+        item.setOccluded(true);
+        QVERIFY(!item.isBlinkTimerActive());
+        QVERIFY(!item.isBlinkIdleTimerActive());
+        item.setOccluded(false);
+        QVERIFY(item.isBlinkTimerActive());
+        QVERIFY(item.isBlinkIdleTimerActive());
+
+        // 6. Focus out stops both timers; focus in restarts both.
+        QFocusEvent focusOut(QEvent::FocusOut, Qt::ActiveWindowFocusReason);
+        QCoreApplication::sendEvent(&item, &focusOut);
+        QVERIFY(!item.isBlinkTimerActive());
+        QVERIFY(!item.isBlinkIdleTimerActive());
+        QFocusEvent focusIn(QEvent::FocusIn, Qt::ActiveWindowFocusReason);
+        QCoreApplication::sendEvent(&item, &focusIn);
+        QVERIFY(item.isBlinkTimerActive());
+        QVERIFY(item.isBlinkIdleTimerActive());
+
+        // 7. Keypress resets blink ON and keeps timers active.
+        QKeyEvent kp(QEvent::KeyPress, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+        QCoreApplication::sendEvent(&item, &kp);
+        QVERIFY(item.cursorBlinkOn());
+        QVERIFY(item.isBlinkTimerActive());
+        QVERIFY(item.isBlinkIdleTimerActive());
+
+        window.close();
+    }
+
+    void cursorBlinkDecoupledFromFullRebuild() {
+        auto rhi = createHeadlessRhi();
+        if (!rhi) {
+            QSKIP("No headless Vulkan/lavapipe or OpenGLES2/llvmpipe driver available in sandbox");
+        }
+        if (!rhi->isFeatureSupported(QRhi::Instancing)) {
+            QSKIP("Headless QRhi backend does not support instanced drawing");
+        }
+
+        const QSize rtSize(160, 80);
+        std::unique_ptr<QRhiTexture> colorTex(
+            rhi->newTexture(QRhiTexture::RGBA8, rtSize, 1,
+                            QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        QVERIFY(colorTex->create());
+        std::unique_ptr<QRhiRenderBuffer> dsBuf(
+            rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, rtSize, 1));
+        QVERIFY(dsBuf->create());
+        QRhiTextureRenderTargetDescription rtDesc(QRhiColorAttachment(colorTex.get()));
+        rtDesc.setDepthStencilBuffer(dsBuf.get());
+        std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget(rtDesc));
+        std::unique_ptr<QRhiRenderPassDescriptor> rpDesc(rt->newCompatibleRenderPassDescriptor());
+        rt->setRenderPassDescriptor(rpDesc.get());
+        QVERIFY(rt->create());
+
+        const auto api = (rhi->backend() == QRhi::Vulkan)
+                             ? QSGRendererInterface::Vulkan
+                             : QSGRendererInterface::OpenGL;
+        QQuickWindow::setSceneGraphBackend(QStringLiteral("rhi"));
+        QQuickWindow::setGraphicsApi(api);
+        QQuickRenderControl rc;
+        QQuickWindow window(&rc);
+        window.setGraphicsDevice(QQuickGraphicsDevice::fromRhi(rhi.get()));
+        window.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(rt.get()));
+        window.resize(rtSize);
+        window.show();
+        QCoreApplication::processEvents();
+        QVERIFY(rc.initialize());
+
+        auto* ctx = WindowRhiContext::forWindow(&window);
+        QVERIFY(ctx != nullptr);
+        {
+            QMutexLocker lock(&ctx->fontMutex());
+            ctx->fontEngine().configure(QStringLiteral("monospace"), 11.0, 1.0);
+        }
+
+        auto session = khostty::vt::TerminalSession::create(
+            std::make_unique<NullTransport>(), 40, 10, 9, 18);
+        session->setDefaultColors({250, 250, 250}, {30, 50, 70}, {220, 40, 40});
+        // Put visible blinking block cursor directly over cell (0, 0) containing 'X'.
+        session->processVtBytes("X\x1b[1;1H\x1b[?25h\x1b[1 q");
+
+        TerminalRenderNode node(&window, ctx);
+        node.setSession(session);
+        node.setBounds(QRectF(0, 0, rtSize.width(), rtSize.height()), 1.0);
+        node.setItemFocused(true);
+        node.setCursorBlinkVisible(true);
+        node.syncFromSession();
+        QVERIFY(node.cursorShouldBlink());
+
+        const uint64_t rebuildsAfterInit = node.fullRebuildCount();
+        const uint64_t patchesAfterInit = node.blinkPatchCount();
+
+        // 10 blink toggles via syncFromSession() with 0 dirty rows -> 0 full rebuilds, 10 patches!
+        for (int i = 0; i < 10; ++i) {
+            node.setCursorBlinkVisible((i & 1) == 1);
+            node.syncFromSession();
+        }
+        QCOMPARE(node.fullRebuildCount(), rebuildsAfterInit);
+        QCOMPARE(node.blinkPatchCount(), patchesAfterInit + 10);
+
+        // 4 blink toggles via syncBlinkOnly() -> still 0 full rebuilds, +4 patches!
+        // Previous loop ended on true (i=9), so start with false to toggle every iteration.
+        for (int i = 0; i < 4; ++i) {
+            node.setCursorBlinkVisible((i & 1) == 1);
+            node.syncBlinkOnly();
+        }
+        QCOMPARE(node.fullRebuildCount(), rebuildsAfterInit);
+        QCOMPARE(node.blinkPatchCount(), patchesAfterInit + 14);
+
+        // Verify actual block-cursor pixel flip on cell (0, 0) between blink ON and blink OFF.
+        const auto readCursorCornerPx = [&](bool blinkOn) -> QRgb {
+            QQuickRenderControl itemRc;
+            QQuickWindow itemWin(&itemRc);
+            itemWin.setColor(Qt::transparent);
+            itemWin.setGraphicsDevice(QQuickGraphicsDevice::fromRhi(rhi.get()));
+            itemWin.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(rt.get()));
+            itemWin.resize(rtSize);
+            itemWin.show();
+            itemWin.requestActivate();
+            QCoreApplication::processEvents();
+            itemRc.initialize();
+
+            TerminalItem item(itemWin.contentItem());
+            item.setSize(QSizeF(rtSize.width(), rtSize.height()));
+            item.setDefaultBackground(QColor(30, 50, 70));
+            item.setDefaultForeground(QColor(250, 250, 250));
+            item.setCursorColor(QColor(220, 40, 40));
+            item.setBackgroundOpacity(1.0);
+            item.setFontSize(11.0);
+            item.setSession(session);
+            item.forceActiveFocus();
+            QCoreApplication::processEvents();
+
+            auto renderAndRead = [&]() -> QRgb {
+                itemRc.polishItems();
+                itemRc.beginFrame();
+                itemRc.sync();
+                itemRc.render();
+                itemRc.endFrame();
+                QRhiCommandBuffer* cb = nullptr;
+                rhi->beginOffscreenFrame(&cb);
+                QRhiReadbackResult rb;
+                auto* readBatch = rhi->nextResourceUpdateBatch();
+                readBatch->readBackTexture({colorTex.get()}, &rb);
+                cb->resourceUpdate(readBatch);
+                rhi->endOffscreenFrame();
+                QImage img(reinterpret_cast<const uchar*>(rb.data.constData()),
+                           rtSize.width(), rtSize.height(), QImage::Format_RGBA8888);
+                if (rhi->isYUpInFramebuffer()) {
+                    img = img.flipped();
+                }
+                // Top-left corner pixel of cell (0,0) is pure cursorColor when ON, defaultBg when OFF.
+                return img.pixel(0, 0);
+            };
+
+            if (!blinkOn) {
+                // Render initial frame to start timer, then wait once for the 530ms blink-off tick.
+                (void)renderAndRead();
+                QTest::qWait(650);
+            }
+            const QRgb px = renderAndRead();
+            itemWin.close();
+            return px;
+        };
+
+        const QRgb onPx = readCursorCornerPx(true);
+        const QRgb offPx = readCursorCornerPx(false);
+        QVERIFY2(qRed(onPx) > 180 && qBlue(onPx) < 80,
+                 qPrintable(QStringLiteral("Expected red block cursor ON at (0,0), got (%1,%2,%3)")
+                                .arg(qRed(onPx)).arg(qGreen(onPx)).arg(qBlue(onPx))));
+        QVERIFY2(qRed(offPx) < 60 && qBlue(offPx) > 50,
+                 qPrintable(QStringLiteral("Expected dark blue bg cursor OFF at (0,0), got (%1,%2,%3)")
+                                .arg(qRed(offPx)).arg(qGreen(offPx)).arg(qBlue(offPx))));
+
+        window.close();
+    }
+
+    void incrementalRowDirtyInvalidation() {
+        auto rhi = createHeadlessRhi();
+        if (!rhi) {
+            QSKIP("No headless Vulkan/lavapipe or OpenGLES2/llvmpipe driver available in sandbox");
+        }
+        if (!rhi->isFeatureSupported(QRhi::Instancing)) {
+            QSKIP("Headless QRhi backend does not support instanced drawing");
+        }
+
+        const QSize rtSize(360, 180);
+        std::unique_ptr<QRhiTexture> colorTex(
+            rhi->newTexture(QRhiTexture::RGBA8, rtSize, 1,
+                            QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        QVERIFY(colorTex->create());
+        std::unique_ptr<QRhiRenderBuffer> dsBuf(
+            rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, rtSize, 1));
+        QVERIFY(dsBuf->create());
+        QRhiTextureRenderTargetDescription rtDesc(QRhiColorAttachment(colorTex.get()));
+        rtDesc.setDepthStencilBuffer(dsBuf.get());
+        std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget(rtDesc));
+        std::unique_ptr<QRhiRenderPassDescriptor> rpDesc(rt->newCompatibleRenderPassDescriptor());
+        rt->setRenderPassDescriptor(rpDesc.get());
+        QVERIFY(rt->create());
+
+        const auto api = (rhi->backend() == QRhi::Vulkan)
+                             ? QSGRendererInterface::Vulkan
+                             : QSGRendererInterface::OpenGL;
+        QQuickWindow::setSceneGraphBackend(QStringLiteral("rhi"));
+        QQuickWindow::setGraphicsApi(api);
+        QQuickRenderControl rc;
+        QQuickWindow window(&rc);
+        window.setGraphicsDevice(QQuickGraphicsDevice::fromRhi(rhi.get()));
+        window.setRenderTarget(QQuickRenderTarget::fromRhiRenderTarget(rt.get()));
+        window.resize(rtSize);
+        window.show();
+        QCoreApplication::processEvents();
+        QVERIFY(rc.initialize());
+
+        auto* ctx = WindowRhiContext::forWindow(&window);
+        QVERIFY(ctx != nullptr);
+        {
+            QMutexLocker lock(&ctx->fontMutex());
+            ctx->fontEngine().configure(QStringLiteral("monospace"), 11.0, 1.0);
+        }
+
+        auto session = khostty::vt::TerminalSession::create(
+            std::make_unique<NullTransport>(), 40, 10, 9, 18);
+        QByteArray init;
+        for (int r = 0; r < 10; ++r) {
+            init.append(QStringLiteral("row%1-content").arg(r).toUtf8());
+            if (r < 9) init.append("\r\n");
+        }
+        session->processVtBytes(init);
+
+        TerminalRenderNode node(&window, ctx);
+        node.setSession(session);
+        node.setBounds(QRectF(0, 0, rtSize.width(), rtSize.height()), 1.0);
+        node.setItemFocused(true);
+
+        // 1. Initial sync performs a full rebuild of all 10 rows.
+        node.syncFromSession();
+        QCOMPARE(node.fullRebuildCount(), uint64_t(1));
+        QCOMPARE(node.partialRebuildCount(), uint64_t(0));
+        QCOMPARE(node.rebuiltRowCount(), uint64_t(10));
+
+        // 2. Single-character edit on row 9 rebuilds ONLY 1 row (not 10).
+        session->processVtBytes("Z");
+        node.syncFromSession();
+        QCOMPARE(node.fullRebuildCount(), uint64_t(1));
+        QCOMPARE(node.partialRebuildCount(), uint64_t(1));
+        QCOMPARE(node.rebuiltRowCount(), uint64_t(11));
+
+        // 3. Cursor move from row 9 to row 2 invalidates at most 2 rows (old + new).
+        const uint64_t rowsBeforeMove = node.rebuiltRowCount();
+        session->processVtBytes("\x1b[3;1H");
+        node.syncFromSession();
+        QCOMPARE(node.fullRebuildCount(), uint64_t(1));
+        const uint64_t moveDelta = node.rebuiltRowCount() - rowsBeforeMove;
+        QVERIFY2(moveDelta >= 1 && moveDelta <= 2,
+                 qPrintable(QStringLiteral("Expected 1..2 rows rebuilt on cursor move, got %1").arg(moveDelta)));
+
+        // 4. Single-row selection change & clear trigger partial invalidation (only row 1).
+        //    (Note: libghostty-vt marks selectAll() as DIRTY_FULL, so we also test drag-selection.)
+        const uint64_t rowsBeforeSel = node.rebuiltRowCount();
+        session->selectionPress(0.0, 18.0 + 1.0);
+        session->selectionDrag(90.0, 18.0 + 1.0, false);
+        session->selectionRelease(90.0, 18.0 + 1.0);
+        node.syncFromSession();
+        QVERIFY(node.rebuiltRowCount() > rowsBeforeSel);
+        const uint64_t rowsBeforeClearSel = node.rebuiltRowCount();
+        session->clearSelection();
+        node.syncFromSession();
+        QVERIFY(node.rebuiltRowCount() > rowsBeforeClearSel);
+
+        // 5. Search highlight on a single row ("row5") rebuilds only the matching row.
+        const uint64_t fullBeforeSearch = node.fullRebuildCount();
+        const uint64_t rowsBeforeSearch = node.rebuiltRowCount();
+        session->startSearch(QStringLiteral("row5"));
+        session->runSearchStep();
+        node.syncFromSession();
+        QCOMPARE(node.fullRebuildCount(), fullBeforeSearch);
+        QCOMPARE(node.rebuiltRowCount() - rowsBeforeSearch, uint64_t(1));
+        const uint64_t rowsBeforeEndSearch = node.rebuiltRowCount();
+        session->endSearch();
+        node.syncFromSession();
+        QCOMPARE(node.fullRebuildCount(), fullBeforeSearch);
+        QCOMPARE(node.rebuiltRowCount() - rowsBeforeEndSearch, uint64_t(1));
+
+        // 6. Palette change forces a full rebuild.
+        const uint64_t fullBeforePalette = node.fullRebuildCount();
+        RenderPalette pal{};
+        pal.defaultBg = QColor(10, 20, 30);
+        pal.defaultFg = QColor(240, 240, 240);
+        node.setPalette(pal);
+        node.syncFromSession();
+        QCOMPARE(node.fullRebuildCount(), fullBeforePalette + 1);
+
+        // 7. Atlas reset forces a full rebuild.
+        {
+            QMutexLocker lock(&ctx->fontMutex());
+            ctx->fontEngine().atlas().reset();
+        }
+        node.syncFromSession();
+        QCOMPARE(node.fullRebuildCount(), fullBeforePalette + 2);
+
+        window.close();
+    }
+
+    void minContrastHoistedToVertexShader() {
+        auto rhi = createHeadlessRhi();
+        if (!rhi) {
+            QSKIP("No headless Vulkan/lavapipe or OpenGLES2/llvmpipe driver available in sandbox");
+        }
+        if (!rhi->isFeatureSupported(QRhi::Instancing)) {
+            QSKIP("Headless QRhi backend does not support instanced drawing");
+        }
+
+        const QSize rtSize(32, 32);
+        std::unique_ptr<QRhiTexture> colorTex(
+            rhi->newTexture(QRhiTexture::RGBA8, rtSize, 1,
+                            QRhiTexture::RenderTarget | QRhiTexture::UsedAsTransferSource));
+        QVERIFY(colorTex->create());
+        std::unique_ptr<QRhiTextureRenderTarget> rt(rhi->newTextureRenderTarget({colorTex.get()}));
+        std::unique_ptr<QRhiRenderPassDescriptor> rpDesc(rt->newCompatibleRenderPassDescriptor());
+        rt->setRenderPassDescriptor(rpDesc.get());
+        QVERIFY(rt->create());
+
+        WindowRhiContext ctx;
+        QVERIFY(ctx.ensureInitialized(rhi.get(), rpDesc.get(), 1));
+
+        auto& atlas = ctx.fontEngine().atlas();
+        const std::vector<uint8_t> fullAlpha(16 * 16, 255);
+        const auto regFull = atlas.insertGrayscale({9, 10, 16, 16, 0}, 16, 16, 0, 16, fullAlpha.data());
+
+        QMatrix4x4 mvp = rhi->clipSpaceCorrMatrix();
+        QMatrix4x4 ortho;
+        ortho.ortho(0.0f, 32.0f, 32.0f, 0.0f, -1.0f, 1.0f);
+        mvp *= ortho;
+
+        UniformBlock u{};
+        std::memcpy(u.mvp, mvp.constData(), sizeof(u.mvp));
+        u.atlasSize[0] = static_cast<float>(atlas.width());
+        u.atlasSize[1] = static_cast<float>(atlas.height());
+        u.dpr = 1.0f;
+        u.minContrast = 4.5f;
+        u.opacity = 1.0f;
+
+        // Very dark gray text (30,30,30) on near-black bg (10,10,10) with minContrast = 4.5
+        // MUST be pushed dramatically brighter by the vertex-hoisted WCAG contrast loop.
+        BgInstance bg{{0, 0, 32, 32}, {10.0f / 255.0f, 10.0f / 255.0f, 10.0f / 255.0f, 1.0f}, {0, 1, 16, 1}};
+        TextInstance tx{{8, 8, 16, 16},
+                        {float(regFull.x), float(regFull.y), float(regFull.w), float(regFull.h)},
+                        {30.0f / 255.0f, 30.0f / 255.0f, 30.0f / 255.0f, 1.0f},
+                        {10.0f / 255.0f, 10.0f / 255.0f, 10.0f / 255.0f, 1.0f},
+                        {0, 1}};
+
+        std::unique_ptr<QRhiBuffer> uBuf(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(u)));
+        std::unique_ptr<QRhiBuffer> bgBuf(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, sizeof(bg)));
+        std::unique_ptr<QRhiBuffer> txBuf(rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::VertexBuffer, sizeof(tx)));
+        QVERIFY(uBuf->create() && bgBuf->create() && txBuf->create());
+
+        std::unique_ptr<QRhiShaderResourceBindings> bgSrb(rhi->newShaderResourceBindings());
+        bgSrb->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, uBuf.get())});
+        QVERIFY(bgSrb->create());
+
+        std::unique_ptr<QRhiShaderResourceBindings> txSrb(rhi->newShaderResourceBindings());
+        txSrb->setBindings({
+            QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, uBuf.get()),
+            QRhiShaderResourceBinding::sampledTexture(1, QRhiShaderResourceBinding::FragmentStage, ctx.atlasTexture(), ctx.atlasSampler()),
+        });
+        QVERIFY(txSrb->create());
+
+        QRhiCommandBuffer* cb = nullptr;
+        rhi->beginOffscreenFrame(&cb);
+        ctx.flushAtlas(cb);
+        auto* batch = rhi->nextResourceUpdateBatch();
+        batch->updateDynamicBuffer(uBuf.get(), 0, sizeof(u), &u);
+        batch->updateDynamicBuffer(bgBuf.get(), 0, sizeof(bg), &bg);
+        batch->updateDynamicBuffer(txBuf.get(), 0, sizeof(tx), &tx);
+        cb->resourceUpdate(batch);
+
+        cb->beginPass(rt.get(), QColor(0, 0, 0, 0), {1.0f, 0});
+        cb->setViewport(QRhiViewport(0, 0, rtSize.width(), rtSize.height()));
+        cb->setScissor(QRhiScissor(0, 0, rtSize.width(), rtSize.height()));
+        cb->setGraphicsPipeline(ctx.bgPipeline());
+        cb->setShaderResources(bgSrb.get());
+        const QRhiCommandBuffer::VertexInput bgIn[2] = {{ctx.unitQuadBuffer(), 0}, {bgBuf.get(), 0}};
+        cb->setVertexInput(0, 2, bgIn);
+        cb->draw(4, 1);
+        cb->setGraphicsPipeline(ctx.textPipeline());
+        cb->setShaderResources(txSrb.get());
+        const QRhiCommandBuffer::VertexInput txIn[2] = {{ctx.unitQuadBuffer(), 0}, {txBuf.get(), 0}};
+        cb->setVertexInput(0, 2, txIn);
+        cb->draw(4, 1);
+        cb->endPass();
+
+        QRhiReadbackResult rb;
+        auto* readBatch = rhi->nextResourceUpdateBatch();
+        readBatch->readBackTexture({colorTex.get()}, &rb);
+        cb->resourceUpdate(readBatch);
+        rhi->endOffscreenFrame();
+
+        QImage img(reinterpret_cast<const uchar*>(rb.data.constData()), rtSize.width(), rtSize.height(), QImage::Format_RGBA8888);
+        if (rhi->isYUpInFramebuffer()) {
+            img = img.flipped();
+        }
+        const QRgb px = img.pixel(16, 16);
+        const float bgL = relativeLuminance(srgbChannelToLinear(10.0f / 255.0f),
+                                            srgbChannelToLinear(10.0f / 255.0f),
+                                            srgbChannelToLinear(10.0f / 255.0f));
+        const float outL = relativeLuminance(srgbChannelToLinear(qRed(px) / 255.0f),
+                                             srgbChannelToLinear(qGreen(px) / 255.0f),
+                                             srgbChannelToLinear(qBlue(px) / 255.0f));
+        const float contrast = wcagContrast(outL, bgL);
+        QVERIFY2(contrast >= 4.4f,
+                 qPrintable(QStringLiteral("Expected WCAG contrast >= 4.4, got %1 (px=%2,%3,%4)")
+                                .arg(contrast).arg(qRed(px)).arg(qGreen(px)).arg(qBlue(px))));
+        QCOMPARE(qAlpha(px), 255);
     }
 };
 

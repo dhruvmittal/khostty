@@ -10,6 +10,7 @@
 #include <QInputMethod>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
+#include <QMetaMethod>
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QMutexLocker>
@@ -22,21 +23,40 @@
 
 namespace khostty::render {
 
+namespace {
+constexpr int kBlinkIntervalMs = 530;
+constexpr int kBlinkIdleTimeoutMs = 10000;
+} // namespace
+
 TerminalItem::TerminalItem(QQuickItem* parent)
-    : QQuickItem(parent) {
+    : QQuickItem(parent)
+    , m_blinkTimer(this)
+    , m_blinkIdleTimer(this) {
     setFlag(ItemHasContents, true);
     setFlag(ItemAcceptsInputMethod, true);
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
-    setFocus(true);
 
-    m_blinkTimer.setInterval(530);
+    m_blinkTimer.setInterval(kBlinkIntervalMs);
     connect(&m_blinkTimer, &QTimer::timeout, this, [this]() {
-        if (isEffectivelyOccluded() || !hasActiveFocus()) {
+        if (isEffectivelyOccluded() || !hasActiveFocus() || !m_cursorShouldBlink || m_blinkIdlePaused) {
+            updateBlinkTimerState();
             return;
         }
         m_cursorBlinkOn = !m_cursorBlinkOn;
         scheduleRender();
+    });
+
+    m_blinkIdleTimer.setSingleShot(true);
+    m_blinkIdleTimer.setInterval(kBlinkIdleTimeoutMs);
+    connect(&m_blinkIdleTimer, &QTimer::timeout, this, [this]() {
+        m_blinkIdlePaused = true;
+        const bool wasOff = !m_cursorBlinkOn;
+        m_cursorBlinkOn = true;
+        updateBlinkTimerState();
+        if (wasOff) {
+            scheduleRender();
+        }
     });
 }
 
@@ -70,6 +90,9 @@ void TerminalItem::setSession(std::shared_ptr<khostty::vt::TerminalSession> sess
             scheduleRender();
         });
         updateTerminalSize();
+    } else {
+        m_reportedCursorShouldBlink.store(false, std::memory_order_relaxed);
+        applyCursorShouldBlink(false);
     }
     m_needsContentSync = true;
     scheduleRender();
@@ -162,6 +185,7 @@ void TerminalItem::setOccluded(bool occluded) {
     }
     m_occluded = occluded;
     emit occludedChanged(occluded);
+    updateBlinkTimerState();
     if (!m_occluded && (m_needsContentSync || m_renderCount.load(std::memory_order_relaxed) == 0)) {
         scheduleRender();
     }
@@ -211,6 +235,46 @@ void TerminalItem::scheduleRender() {
     update();
 }
 
+void TerminalItem::applyCursorShouldBlink(bool shouldBlink) {
+    if (m_cursorShouldBlink == shouldBlink) {
+        return;
+    }
+    m_cursorShouldBlink = shouldBlink;
+    if (!m_cursorShouldBlink) {
+        const bool wasOff = !m_cursorBlinkOn;
+        m_cursorBlinkOn = true;
+        m_blinkIdlePaused = false;
+        updateBlinkTimerState();
+        if (wasOff) {
+            scheduleRender();
+        }
+        return;
+    }
+    m_blinkIdlePaused = false;
+    m_cursorBlinkOn = true;
+    updateBlinkTimerState(/*restartTimers=*/true);
+}
+
+void TerminalItem::updateBlinkTimerState(bool restartTimers) {
+    const bool shouldRun = hasActiveFocus() && !isEffectivelyOccluded() &&
+                           m_cursorShouldBlink && !m_blinkIdlePaused;
+    if (!shouldRun) {
+        if (m_blinkTimer.isActive()) {
+            m_blinkTimer.stop();
+        }
+        if (m_blinkIdleTimer.isActive()) {
+            m_blinkIdleTimer.stop();
+        }
+        return;
+    }
+    if (restartTimers || !m_blinkTimer.isActive()) {
+        m_blinkTimer.start(kBlinkIntervalMs);
+    }
+    if (restartTimers || !m_blinkIdleTimer.isActive()) {
+        m_blinkIdleTimer.start(kBlinkIdleTimeoutMs);
+    }
+}
+
 void TerminalItem::connectWindow(QQuickWindow* w) {
     if (m_connectedWindow == w) {
         return;
@@ -228,10 +292,12 @@ void TerminalItem::connectWindow(QQuickWindow* w) {
     }
     m_connectedWindow = w;
     if (!w) {
+        updateBlinkTimerState();
         return;
     }
     w->installEventFilter(this);
     m_windowVisConn = connect(w, &QWindow::visibilityChanged, this, [this](QWindow::Visibility vis) {
+        updateBlinkTimerState();
         if (vis != QWindow::Minimized && vis != QWindow::Hidden &&
             (m_needsContentSync || m_renderCount.load(std::memory_order_relaxed) == 0)) {
             scheduleRender();
@@ -244,6 +310,7 @@ void TerminalItem::connectWindow(QQuickWindow* w) {
         }, Qt::QueuedConnection);
     }
     updateTerminalSize();
+    updateBlinkTimerState();
 }
 
 void TerminalItem::updateTerminalSize() {
@@ -299,6 +366,7 @@ QSGNode* TerminalItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
         return oldNode;
     }
 
+    const bool contentSync = m_needsContentSync || !oldNode || (m_renderCount.load(std::memory_order_relaxed) == 0);
     auto* node = static_cast<TerminalRenderNode*>(oldNode);
     if (!node) {
         auto* ctx = WindowRhiContext::forWindow(window());
@@ -306,6 +374,7 @@ QSGNode* TerminalItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     }
 
     const double dpr = currentDpr();
+    bool fontChanged = false;
     if (window()) {
         auto* ctx = WindowRhiContext::forWindow(window());
         if (ctx) {
@@ -315,6 +384,7 @@ QSGNode* TerminalItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
                 const auto& m = ctx->fontEngine().metrics();
                 m_cellWidthPx = m.cellWidthPx;
                 m_cellHeightPx = m.cellHeightPx;
+                fontChanged = true;
             }
         }
     }
@@ -326,33 +396,76 @@ QSGNode* TerminalItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
     node->setCursorBlinkVisible(m_cursorBlinkOn);
     node->setItemFocused(hasActiveFocus());
 
-    // Snapshot render state & rasterize glyphs BEFORE TerminalRenderNode::prepare() flushes atlas!
-    node->syncFromSession();
-    m_needsContentSync = false;
+    if (contentSync || fontChanged) {
+        // Snapshot render state & rasterize glyphs BEFORE TerminalRenderNode::prepare() flushes atlas!
+        node->syncFromSession();
+        m_needsContentSync = false;
+    } else {
+        // Blink-only repaint: patch cursor quad (+ single block cursor cell) without 8K-cell reshape.
+        node->syncBlinkOnly();
+    }
+
+    const bool cursorShouldBlink = node->cursorShouldBlink();
+    const bool blinkPolicyChanged =
+        (m_reportedCursorShouldBlink.exchange(cursorShouldBlink, std::memory_order_relaxed) != cursorShouldBlink);
 
     const QRectF newCursor = node->cursorRectLogical();
     const bool cursorChanged = (newCursor != m_cursorRectLogical);
+    const bool cursorMovedValid = cursorChanged && newCursor.isValid();
     if (cursorChanged) {
         m_cursorRectLogical = newCursor;
     }
 
     m_renderCount.fetch_add(1, std::memory_order_relaxed);
-    if (QThread::currentThread() == thread()) {
-        if (cursorChanged) {
-            if (auto* im = QGuiApplication::inputMethod()) {
-                im->update(Qt::ImCursorRectangle);
+    static const QMetaMethod kRenderCountChangedSignal =
+        QMetaMethod::fromSignal(&TerminalItem::renderCountChanged);
+    const bool notifyRenderCount = isSignalConnected(kRenderCountChangedSignal);
+    if (cursorChanged || blinkPolicyChanged || notifyRenderCount) {
+        if (QThread::currentThread() == thread()) {
+            if (blinkPolicyChanged) {
+                applyCursorShouldBlink(cursorShouldBlink);
             }
-        }
-        emit renderCountChanged();
-    } else {
-        QMetaObject::invokeMethod(this, [this, cursorChanged]() {
             if (cursorChanged) {
+                if (cursorMovedValid) {
+                    m_blinkIdlePaused = false;
+                    const bool wasOff = !m_cursorBlinkOn;
+                    m_cursorBlinkOn = true;
+                    updateBlinkTimerState(/*restartTimers=*/true);
+                    if (wasOff) {
+                        scheduleRender();
+                    }
+                }
                 if (auto* im = QGuiApplication::inputMethod()) {
                     im->update(Qt::ImCursorRectangle);
                 }
             }
-            emit renderCountChanged();
-        }, Qt::QueuedConnection);
+            if (notifyRenderCount) {
+                emit renderCountChanged();
+            }
+        } else {
+            QMetaObject::invokeMethod(this, [this, cursorChanged, cursorMovedValid, blinkPolicyChanged, cursorShouldBlink, notifyRenderCount]() {
+                if (blinkPolicyChanged) {
+                    applyCursorShouldBlink(cursorShouldBlink);
+                }
+                if (cursorChanged) {
+                    if (cursorMovedValid) {
+                        m_blinkIdlePaused = false;
+                        const bool wasOff = !m_cursorBlinkOn;
+                        m_cursorBlinkOn = true;
+                        updateBlinkTimerState(/*restartTimers=*/true);
+                        if (wasOff) {
+                            scheduleRender();
+                        }
+                    }
+                    if (auto* im = QGuiApplication::inputMethod()) {
+                        im->update(Qt::ImCursorRectangle);
+                    }
+                }
+                if (notifyRenderCount) {
+                    emit renderCountChanged();
+                }
+            }, Qt::QueuedConnection);
+        }
     }
     return node;
 }
@@ -360,8 +473,10 @@ QSGNode* TerminalItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
 bool TerminalItem::eventFilter(QObject* watched, QEvent* event) {
     if (watched == m_connectedWindow && event) {
         const auto type = event->type();
-        if (type == QEvent::Expose || type == QEvent::Show) {
-            if (m_connectedWindow->isExposed() &&
+        if (type == QEvent::Expose || type == QEvent::Show || type == QEvent::Hide) {
+            updateBlinkTimerState();
+            if ((type == QEvent::Expose || type == QEvent::Show) &&
+                m_connectedWindow->isExposed() &&
                 (m_needsContentSync || m_renderCount.load(std::memory_order_relaxed) == 0)) {
                 scheduleRender();
             }
@@ -404,7 +519,13 @@ void TerminalItem::keyPressEvent(QKeyEvent* event) {
         QQuickItem::keyPressEvent(event);
         return;
     }
+    m_blinkIdlePaused = false;
+    const bool wasOff = !m_cursorBlinkOn;
     m_cursorBlinkOn = true;
+    updateBlinkTimerState(/*restartTimers=*/true);
+    if (wasOff) {
+        scheduleRender();
+    }
     const GhosttyKeyAction action = event->isAutoRepeat()
                                         ? GHOSTTY_KEY_ACTION_REPEAT
                                         : GHOSTTY_KEY_ACTION_PRESS;
@@ -596,8 +717,9 @@ void TerminalItem::wheelEvent(QWheelEvent* event) {
 
 void TerminalItem::focusInEvent(QFocusEvent* event) {
     QQuickItem::focusInEvent(event);
+    m_blinkIdlePaused = false;
     m_cursorBlinkOn = true;
-    m_blinkTimer.start();
+    updateBlinkTimerState(/*restartTimers=*/true);
     if (m_session) {
         m_session->sendFocus(true);
     }
@@ -608,6 +730,7 @@ void TerminalItem::focusInEvent(QFocusEvent* event) {
 void TerminalItem::focusOutEvent(QFocusEvent* event) {
     QQuickItem::focusOutEvent(event);
     m_blinkTimer.stop();
+    m_blinkIdleTimer.stop();
     if (m_session) {
         m_session->sendFocus(false);
     }
@@ -669,6 +792,7 @@ void TerminalItem::itemChange(ItemChange change, const ItemChangeData& value) {
         m_needsContentSync = true;
         scheduleRender();
     } else if (change == ItemVisibleHasChanged) {
+        updateBlinkTimerState();
         if (value.boolValue && m_needsContentSync) {
             scheduleRender();
         }

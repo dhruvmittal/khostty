@@ -97,6 +97,10 @@ public:
     [[nodiscard]] int cellWidthPx() const { return m_cellWidthPx; }
     [[nodiscard]] int cellHeightPx() const { return m_cellHeightPx; }
     [[nodiscard]] uint64_t renderCount() const { return m_renderCount.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool isBlinkTimerActive() const { return m_blinkTimer.isActive(); }
+    [[nodiscard]] bool isBlinkIdleTimerActive() const { return m_blinkIdleTimer.isActive(); }
+    [[nodiscard]] bool cursorShouldBlink() const { return m_cursorShouldBlink; }
+    [[nodiscard]] bool cursorBlinkOn() const { return m_cursorBlinkOn; }
 
     [[nodiscard]] QString preeditText() const { return m_preedit.text; }
 
@@ -137,6 +141,8 @@ private:
     void connectWindow(QQuickWindow* w);
     void updateTerminalSize();
     void scheduleRender();
+    void applyCursorShouldBlink(bool shouldBlink);
+    void updateBlinkTimerState(bool restartTimers = false);
     [[nodiscard]] bool isEffectivelyOccluded() const;
     [[nodiscard]] double currentDpr() const;
     void sendTranslatedKey(QKeyEvent* event, GhosttyKeyAction action);
@@ -166,9 +172,13 @@ private:
     bool m_needsContentSync = true;
     bool m_selecting = false;
     bool m_cursorBlinkOn = true;
+    bool m_cursorShouldBlink = false;
+    bool m_blinkIdlePaused = false;
+    std::atomic<bool> m_reportedCursorShouldBlink{false};
     std::atomic<uint64_t> m_renderCount{0};
 
     QTimer m_blinkTimer;
+    QTimer m_blinkIdleTimer;
 };
 
 } // namespace khostty::render
