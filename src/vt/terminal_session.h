@@ -71,6 +71,7 @@ class TerminalSession : public QObject {
 
 public:
     static constexpr int kRenderHoldWatchdogMs = 1000;
+    static constexpr int kSearchRefreshIntervalMs = 50;
 
     using RenderCallback = std::function<void(GhosttyRenderState renderState,
                                               const RenderSnapshotMeta& meta)>;
@@ -235,6 +236,8 @@ private:
     void setupTerminalCallbacks();
     void flushPendingEffects(QByteArray&& ptyWrites, std::vector<PendingEvent>&& events);
     void markDirtyCoalesced();
+    void scheduleSearchRefresh();
+    void onSearchRefreshTimer();
     void armRenderHoldWatchdog(uint64_t generation);
     void disarmRenderHoldWatchdog(uint64_t generation);
     void onRenderHoldWatchdog();
@@ -318,6 +321,13 @@ private:
 
     // Watchdog timer living on this QObject's thread.
     QTimer* m_renderHoldWatchdog = nullptr;
+
+    // Coalesced background search refresh (single-shot, lives on this QObject's thread).
+    // m_searchActive mirrors "needle non-empty" so the PTY I/O thread never calls into
+    // libghostty-vt search; m_searchRefreshPending coalesces cross-thread scheduling.
+    QTimer* m_searchRefreshTimer = nullptr;
+    std::atomic<bool> m_searchActive{false};
+    std::atomic<bool> m_searchRefreshPending{false};
 };
 
 } // namespace khostty::vt

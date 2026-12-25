@@ -58,6 +58,8 @@ constexpr const char* kStrippedEnvVars[] = {
 };
 
 constexpr size_t kReadChunkSize = 65536;
+// Per-activation read budget so one flooding tab cannot starve write/exit/sibling services.
+constexpr size_t kReadBudgetBytes = 512 * 1024;
 constexpr int kFallbackMaxFd = 65536;
 
 int sysPidfdOpen(pid_t pid, unsigned int flags) {
@@ -217,7 +219,7 @@ private:
     void onReadReady();
     void onWriteReady();
     void onPidfdReady();
-    void drainReadable(int fd);
+    void drainReadable(int fd, size_t maxBytes = std::numeric_limits<size_t>::max());
     void closeMasterOnWorkerThread();
     void closePidfdOnWorkerThread();
     void notifyExit(int exitCode);
@@ -372,14 +374,21 @@ void PtyChannel::closePidfdOnWorkerThread() {
     }
 }
 
-void PtyChannel::drainReadable(int fd) {
+void PtyChannel::drainReadable(int fd, size_t maxBytes) {
     std::array<char, kReadChunkSize> buf{};
+    size_t total = 0;
     for (;;) {
         const ssize_t n = ::read(fd, buf.data(), buf.size());
         if (n > 0) {
             std::lock_guard<std::mutex> lock(m_dataCallbackMutex);
             if (m_dataCallback && !m_closed.load(std::memory_order_acquire)) {
                 m_dataCallback(QByteArrayView(buf.data(), static_cast<qsizetype>(n)));
+            }
+            total += static_cast<size_t>(n);
+            if (total >= maxBytes) {
+                // Budget exhausted: yield to the event loop. The level-triggered read
+                // notifier re-fires immediately if more bytes remain.
+                return;
             }
             continue;
         }
@@ -405,8 +414,9 @@ void PtyChannel::onReadReady() {
         return;
     }
 
-    // Always drain read() until EAGAIN/EIO/EOF before treating hangup as closed.
-    drainReadable(fd);
+    // Drain up to kReadBudgetBytes (or until EAGAIN/EIO/EOF); leftover bytes re-trigger
+    // the level-triggered notifier so write/pidfd/sibling channels are serviced in between.
+    drainReadable(fd, kReadBudgetBytes);
 
     if (m_masterEof.load(std::memory_order_acquire)) {
         if (m_readNotifier) {

@@ -177,6 +177,11 @@ TerminalSession::TerminalSession(
     m_renderHoldWatchdog->setInterval(kRenderHoldWatchdogMs);
     connect(m_renderHoldWatchdog, &QTimer::timeout, this, &TerminalSession::onRenderHoldWatchdog);
 
+    m_searchRefreshTimer = new QTimer(this);
+    m_searchRefreshTimer->setSingleShot(true);
+    m_searchRefreshTimer->setInterval(kSearchRefreshIntervalMs);
+    connect(m_searchRefreshTimer, &QTimer::timeout, this, &TerminalSession::onSearchRefreshTimer);
+
     {
         std::lock_guard<std::mutex> tLock(m_terminalMutex);
         ghostty_terminal_new(nullptr, &m_terminal, safeCols, safeRows);
@@ -220,6 +225,10 @@ TerminalSession::~TerminalSession() {
     if (m_renderHoldWatchdog) {
         m_renderHoldWatchdog->stop();
     }
+    if (m_searchRefreshTimer) {
+        m_searchRefreshTimer->stop();
+    }
+    m_searchActive.store(false, std::memory_order_release);
 
     // Clear callbacks BEFORE closing transport so no in-flight I/O thread
     // invocation can enter this object after teardown begins.
@@ -591,7 +600,6 @@ void TerminalSession::processVtBytes(QByteArrayView data) {
 
     QByteArray ptyWrites;
     std::vector<PendingEvent> events;
-    bool needSearchTick = false;
 
     {
         std::lock_guard<std::mutex> lock(m_terminalMutex);
@@ -624,28 +632,14 @@ void TerminalSession::processVtBytes(QByteArrayView data) {
         }
         updateCachedSelectionStateLocked();
 
-        if (m_search) {
-            GhosttyString needle{};
-            if (ghostty_search_get(m_search, GHOSTTY_SEARCH_DATA_NEEDLE, &needle) == GHOSTTY_SUCCESS && needle.len > 0) {
-                ghostty_search_feed(m_search);
-                needSearchTick = true;
-            }
-        }
-
         ptyWrites = std::move(m_pendingPtyWrites);
         m_pendingPtyWrites.clear();
     }
 
-    if (needSearchTick) {
-        // Keep search results fresh without blocking VT ingestion indefinitely.
-        std::lock_guard<std::mutex> lock(m_terminalMutex);
-        if (m_search) {
-            ghostty_search_run(m_search);
-            updateCachedSearchLocked();
-            PendingEvent ev;
-            ev.kind = PendingEvent::Kind::SearchChanged;
-            events.push_back(std::move(ev));
-        }
+    // Never run libghostty-vt search on the shared PTY I/O thread: just request a
+    // coalesced refresh (at most once per kSearchRefreshIntervalMs on the session thread).
+    if (m_searchActive.load(std::memory_order_acquire)) {
+        scheduleSearchRefresh();
     }
 
     flushPendingEffects(std::move(ptyWrites), std::move(events));
@@ -714,6 +708,61 @@ void TerminalSession::markDirtyCoalesced() {
             this,
             [this]() { emit dirty(); },
             Qt::QueuedConnection);
+    }
+}
+
+void TerminalSession::scheduleSearchRefresh() {
+    bool expected = false;
+    if (!m_searchRefreshPending.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+    QMetaObject::invokeMethod(
+        this,
+        [this]() {
+            if (m_searchRefreshTimer && !m_searchRefreshTimer->isActive()) {
+                m_searchRefreshTimer->start();
+            }
+        },
+        Qt::QueuedConnection);
+}
+
+void TerminalSession::onSearchRefreshTimer() {
+    // Clear first so output arriving during/after this refresh re-arms the timer.
+    m_searchRefreshPending.store(false, std::memory_order_release);
+
+    constexpr int kMaxFeedRounds = 64;
+    constexpr int kMaxTicksPerRound = 256;
+    bool complete = true;
+    {
+        std::lock_guard<std::mutex> lock(m_terminalMutex);
+        if (!m_search || !m_terminal || !m_searchActive.load(std::memory_order_acquire)) {
+            return;
+        }
+        complete = false;
+        for (int round = 0; round < kMaxFeedRounds && !complete; ++round) {
+            ghostty_search_feed(m_search);
+            for (int i = 0; i < kMaxTicksPerRound; ++i) {
+                GhosttySearchStatus status = GHOSTTY_SEARCH_STATUS_COMPLETE;
+                if (ghostty_search_tick(m_search, &status) != GHOSTTY_SUCCESS ||
+                    status == GHOSTTY_SEARCH_STATUS_COMPLETE) {
+                    complete = true;
+                    break;
+                }
+                if (status == GHOSTTY_SEARCH_STATUS_FEED_REQUIRED) {
+                    break;
+                }
+            }
+        }
+        updateCachedSearchLocked();
+    }
+
+    // Signals are emitted only after m_terminalMutex is released.
+    emit searchChanged();
+    markDirtyCoalesced();
+    if (!complete && m_searchRefreshTimer) {
+        // Very large scrollback: continue in the next slice without starving other work.
+        m_searchRefreshPending.store(true, std::memory_order_release);
+        m_searchRefreshTimer->start();
     }
 }
 
@@ -801,15 +850,6 @@ bool TerminalSession::syncRenderState(const RenderCallback& callback) {
     GhosttyTerminalScreen screen = GHOSTTY_TERMINAL_SCREEN_PRIMARY;
     if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS) {
         meta.isAltScreen = (screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE);
-    }
-
-    GhosttyString titleStr{};
-    if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_TITLE, &titleStr) == GHOSTTY_SUCCESS) {
-        meta.title = readGhosttyString(titleStr);
-    }
-    GhosttyString pwdStr{};
-    if (ghostty_terminal_get(m_terminal, GHOSTTY_TERMINAL_DATA_PWD, &pwdStr) == GHOSTTY_SUCCESS) {
-        meta.pwd = parseOsc7Path(readGhosttyString(pwdStr));
     }
 
     // Snapshot active search viewport highlights while m_terminalMutex is held.
@@ -1655,10 +1695,14 @@ void TerminalSession::startSearch(const QString& needle) {
         const QByteArray utf8 = needle.toUtf8();
         if (utf8.isEmpty()) {
             ghostty_search_set(m_search, GHOSTTY_SEARCH_OPT_NEEDLE, nullptr);
+            m_searchActive.store(false, std::memory_order_release);
         } else {
             const GhosttyString gs{reinterpret_cast<const uint8_t*>(utf8.constData()),
                                    static_cast<size_t>(utf8.size())};
             ghostty_search_set(m_search, GHOSTTY_SEARCH_OPT_NEEDLE, &gs);
+            m_searchActive.store(true, std::memory_order_release);
+            // Immediate, crisp result for explicit user-initiated searches (GUI thread,
+            // debounced by SearchOverlay.qml).
             ghostty_search_run(m_search);
             ghostty_search_select_next(m_search);
         }
@@ -1704,6 +1748,7 @@ void TerminalSession::endSearch() {
             return;
         }
         ghostty_search_set(m_search, GHOSTTY_SEARCH_OPT_NEEDLE, nullptr);
+        m_searchActive.store(false, std::memory_order_release);
         {
             std::lock_guard<std::mutex> mLock(m_metaMutex);
             m_searchNeedle.clear();

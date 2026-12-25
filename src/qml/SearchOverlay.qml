@@ -25,7 +25,21 @@ Rectangle {
                             0.22)
                   : "#555"
 
+    Timer {
+        id: debounceTimer
+        interval: 60
+        repeat: false
+        onTriggered: {
+            if (searchRoot.controller) {
+                searchRoot.controller.startSearch(searchField.text)
+            }
+        }
+    }
+
     onVisibleChanged: {
+        if (!visible) {
+            debounceTimer.stop()
+        }
         if (visible) {
             Qt.callLater(function() {
                 searchField.forceActiveFocus()
@@ -46,12 +60,24 @@ Rectangle {
             placeholderText: "Find in terminal..."
             selectByMouse: true
             onTextChanged: {
-                if (searchRoot.controller) {
+                if (!searchRoot.controller) {
+                    return
+                }
+                if (text.length === 0) {
+                    debounceTimer.stop()
                     searchRoot.controller.startSearch(text)
+                } else {
+                    debounceTimer.restart()
                 }
             }
             Keys.onReturnPressed: function(event) {
                 if (!searchRoot.controller) {
+                    return
+                }
+                if (debounceTimer.running) {
+                    // Flush the pending query now; startSearch() already selects a match.
+                    debounceTimer.stop()
+                    searchRoot.controller.startSearch(text)
                     return
                 }
                 if (event.modifiers & Qt.ShiftModifier) {
@@ -61,6 +87,7 @@ Rectangle {
                 }
             }
             Keys.onEscapePressed: {
+                debounceTimer.stop()
                 if (searchRoot.controller) {
                     searchRoot.controller.searchVisible = false
                 }

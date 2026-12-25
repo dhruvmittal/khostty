@@ -340,6 +340,73 @@ private slots:
         QCOMPARE(session->searchMatchCount(), size_t(0));
     }
 
+    void testSearchRefreshIsCoalescedAndOffIoPath() {
+        auto [session, mock] = makeMockSession(40, 5, 10, 20);
+        (void)mock;
+
+        session->processVtBytes("first target\r\n");
+        session->startSearch(QStringLiteral("target"));
+        QCOMPARE(session->searchMatchCount(), size_t(1));
+
+        // Output injected while a search is active must NOT run search synchronously;
+        // the coalesced timer picks it up shortly afterwards.
+        QSignalSpy changedSpy(session.get(), &TerminalSession::searchChanged);
+        changedSpy.clear();
+        for (int i = 0; i < 50; ++i) {
+            session->processVtBytes("another target\r\n");
+        }
+        QCoreApplication::processEvents();
+        QTRY_COMPARE_WITH_TIMEOUT(session->searchMatchCount(), size_t(51), 2000);
+
+        // 50 chunks injected back-to-back must coalesce into far fewer refreshes.
+        QVERIFY2(changedSpy.count() >= 1 && changedSpy.count() < 10,
+                 qPrintable(QString::number(changedSpy.count())));
+
+        // Late output after the timer fired re-arms a trailing refresh.
+        session->processVtBytes("late TARGET\r\n");
+        QTRY_COMPARE_WITH_TIMEOUT(session->searchMatchCount(), size_t(52), 2000);
+
+        // Direct navigation stays crisp and valid.
+        session->searchNext();
+        QVERIFY(session->searchSelectedIndex().has_value());
+        session->searchPrevious();
+        QVERIFY(session->searchSelectedIndex().has_value());
+
+        // After endSearch no refresh is scheduled and counts stay zero.
+        session->endSearch();
+        session->processVtBytes("post target\r\n");
+        QTest::qWait(150);
+        QCOMPARE(session->searchMatchCount(), size_t(0));
+    }
+
+    void testPtyFloodWithReadBudgetStillCompletes() {
+        // ~3 MiB of output exceeds the 512 KiB per-activation read budget several times.
+        auto transport = PtyManager::instance().spawnLocalPty(
+            QStringLiteral("/bin/sh"),
+            {QStringLiteral("-c"),
+             QStringLiteral("head -c 3145728 /dev/zero | tr '\\0' 'x' | fold -w 79; "
+                            "echo FLOOD_DONE; exit 3")},
+            {}, {}, 80, 24, 800, 480);
+        QVERIFY(transport != nullptr);
+
+        auto session = TerminalSession::create(std::move(transport), 80, 24, 10, 20);
+        QSignalSpy exitSpy(session.get(), &TerminalSession::childExited);
+        QVERIFY(exitSpy.wait(20000) || exitSpy.count() == 1);
+        QCOMPARE(session->exitCode(), 3);
+
+        QCoreApplication::processEvents();
+        bool sawDone = false;
+        session->syncRenderState([&](GhosttyRenderState state, const RenderSnapshotMeta&) {
+            for (uint32_t r = 0; r < 24; ++r) {
+                if (readRowPlainText(state, r).contains(QStringLiteral("FLOOD_DONE"))) {
+                    sawDone = true;
+                    break;
+                }
+            }
+        });
+        QVERIFY2(sawDone, "final bytes after budgeted drains must not be lost");
+    }
+
     void testSelectionGesturesAndSelectAll() {
         auto [session, mock] = makeMockSession(40, 5, 10, 20);
         (void)mock;
