@@ -1,4 +1,9 @@
 cmake_minimum_required(VERSION 3.25)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
 project(khostty VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -62,6 +67,28 @@ target_link_libraries(khostty PRIVATE
     KF6::CoreAddons
     KF6::I18n
 )
+
+if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/bench/bench_perf_power.cpp")
+    add_executable(bench_perf_power
+        tests/bench/bench_perf_power.cpp
+    )
+    target_link_libraries(bench_perf_power PRIVATE
+        khostty_qml
+        khostty_render
+        khostty_font
+        khostty_model
+        khostty_config
+        khostty_vt
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Widgets
+        Qt6::Quick
+        Qt6::QuickControls2
+        KF6::ConfigCore
+        KF6::CoreAddons
+        KF6::I18n
+    )
+endif()
 
 include(GNUInstallDirs)
 install(TARGETS khostty RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
