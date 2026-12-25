@@ -306,36 +306,54 @@ Item {
                                             fgColor: canvasRoot.controller.defaultForeground
                                             bgOpacity: canvasRoot.controller.config.backgroundOpacity
                                             onHeaderClicked: {
-                                                if (canvasRoot.worklaneModel && paneData) {
-                                                    canvasRoot.worklaneModel.setActivePane(paneData.paneId)
-                                                    termItem.forceTerminalFocus()
+                                                const wl = canvasRoot.worklaneModel
+                                                const pid = paneData ? paneData.paneId : 0
+                                                const item = termItem
+                                                if (wl && pid !== 0) {
+                                                    wl.setActivePane(pid)
+                                                    if (item) {
+                                                        item.forceTerminalFocus()
+                                                    }
                                                 }
                                             }
                                             onSplitRightClicked: {
-                                                if (canvasRoot.worklaneModel && paneData) {
-                                                    canvasRoot.worklaneModel.setActivePane(paneData.paneId)
-                                                    canvasRoot.worklaneModel.addColumnAfter(colDelegate.index)
-                                                    Qt.callLater(canvasRoot.focusActivePane)
+                                                const root = canvasRoot
+                                                const wl = root.worklaneModel
+                                                const pid = paneData ? paneData.paneId : 0
+                                                const cIdx = colDelegate.index
+                                                if (wl && pid !== 0) {
+                                                    wl.setActivePane(pid)
+                                                    wl.addColumnAfter(cIdx)
+                                                    Qt.callLater(root.focusActivePane)
                                                 }
                                             }
                                             onSplitDownClicked: {
-                                                if (canvasRoot.worklaneModel && paneData) {
-                                                    canvasRoot.worklaneModel.setActivePane(paneData.paneId)
-                                                    canvasRoot.worklaneModel.splitVertical(paneData.paneId)
-                                                    Qt.callLater(canvasRoot.focusActivePane)
+                                                const root = canvasRoot
+                                                const wl = root.worklaneModel
+                                                const pid = paneData ? paneData.paneId : 0
+                                                if (wl && pid !== 0) {
+                                                    wl.setActivePane(pid)
+                                                    wl.splitVertical(pid)
+                                                    Qt.callLater(root.focusActivePane)
                                                 }
                                             }
                                             onZoomClicked: {
-                                                if (canvasRoot.worklaneModel && paneData) {
-                                                    canvasRoot.worklaneModel.setActivePane(paneData.paneId)
-                                                    canvasRoot.worklaneModel.toggleSplitZoom()
-                                                    Qt.callLater(canvasRoot.focusActivePane)
+                                                const root = canvasRoot
+                                                const wl = root.worklaneModel
+                                                const pid = paneData ? paneData.paneId : 0
+                                                if (wl && pid !== 0) {
+                                                    wl.setActivePane(pid)
+                                                    wl.toggleSplitZoom()
+                                                    Qt.callLater(root.focusActivePane)
                                                 }
                                             }
                                             onCloseClicked: {
-                                                if (canvasRoot.worklaneModel && paneData) {
-                                                    canvasRoot.worklaneModel.closePane(paneData.paneId)
-                                                    Qt.callLater(canvasRoot.focusActivePane)
+                                                const root = canvasRoot
+                                                const wl = root.worklaneModel
+                                                const pid = paneData ? paneData.paneId : 0
+                                                if (wl && pid !== 0) {
+                                                    wl.closePane(pid)
+                                                    Qt.callLater(root.focusActivePane)
                                                 }
                                             }
                                         }

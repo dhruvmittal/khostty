@@ -329,13 +329,18 @@ Rectangle {
                         }
 
                         onReleased: function(mouse) {
-                            if (sidebarRoot.dragging) {
-                                const pt = mapToItem(sidebarRoot, mouse.x, mouse.y)
-                                sidebarRoot.updateDropTarget(pt.x, pt.y, mouse.modifiers)
-                                sidebarRoot.commitDrop()
-                            } else if (sidebarRoot.sidebarModel) {
-                                sidebarRoot.sidebarModel.activateRow(rowItem.index)
-                                sidebarRoot.terminalFocusRequested()
+                            const root = sidebarRoot
+                            if (!root) {
+                                return
+                            }
+                            if (root.dragging) {
+                                const pt = mapToItem(root, mouse.x, mouse.y)
+                                root.updateDropTarget(pt.x, pt.y, mouse.modifiers)
+                                root.commitDrop()
+                            } else if (root.sidebarModel) {
+                                const idx = rowItem.index
+                                root.sidebarModel.activateRow(idx)
+                                root.terminalFocusRequested()
                             }
                         }
 
