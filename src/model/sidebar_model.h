@@ -15,6 +15,7 @@ class SidebarModel : public QAbstractListModel {
   Q_OBJECT
   Q_PROPERTY(int tabRowCount READ tabRowCount NOTIFY rebuilt)
   Q_PROPERTY(int laneRowCount READ laneRowCount NOTIFY rebuilt)
+  Q_PROPERTY(bool active READ isActive WRITE setActive NOTIFY activeChanged)
 
 public:
   enum ItemType {
@@ -48,6 +49,8 @@ public:
 
   [[nodiscard]] int tabRowCount() const { return m_tabRowCount; }
   [[nodiscard]] int laneRowCount() const { return m_laneRowCount; }
+  [[nodiscard]] bool isActive() const { return m_active; }
+  void setActive(bool active);
 
   Q_INVOKABLE void rebuild();
   Q_INVOKABLE void activateRow(int row);
@@ -64,8 +67,11 @@ public:
 
 signals:
   void rebuilt();
+  void activeChanged(bool active);
 
 private:
+  void scheduleRebuild();
+
   struct Row {
     ItemType type = TypeTab;
     QString title;
@@ -83,6 +89,8 @@ private:
   QList<Row> m_rows;
   int m_tabRowCount = 0;
   int m_laneRowCount = 0;
+  bool m_active = true;
+  bool m_dirty = false;
 };
 
 } // namespace khostty::model

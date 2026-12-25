@@ -134,6 +134,7 @@ void AppController::initModels(bool spawnPtys) {
     }
 
     m_sidebar = new khostty::model::SidebarModel(m_workspace, this);
+    m_sidebar->setActive(m_sidebarVisible);
 
     connect(m_workspace, &khostty::model::WorkspaceModel::countChanged, this, [this](int count) {
         m_actions->setMultiTabEnabled(count > 1);
@@ -179,6 +180,9 @@ void AppController::setSidebarVisible(bool visible) {
         return;
     }
     m_sidebarVisible = visible;
+    if (m_sidebar) {
+        m_sidebar->setActive(m_sidebarVisible);
+    }
     m_actions->setChecked(QStringLiteral("toggle_sidebar"), m_sidebarVisible);
     emit sidebarVisibleChanged(m_sidebarVisible);
 }

@@ -246,7 +246,7 @@ private:
                           bool allowInherit) const;
   std::shared_ptr<TerminalSession> createSession(const QString &initialDir) const;
   void recomputeLayoutGeometry();
-  void emitAllColumnsChanged();
+  void emitAllColumnsChanged(const QList<int> &roles = {});
   QVariantList buildPanesVariantList(int colIdx) const;
   QVariantMap buildPaneVariantMap(int colIdx, int rowIdx) const;
   static quint64 nextGlobalId();

@@ -336,6 +336,87 @@ private slots:
     QVERIFY(wl.splitVertical(p0) != 0);
     QCOMPARE(wl.paneCount(), 2);
   }
+
+  void testPanesRoleIsStrictlyStructural() {
+    WorklaneModel wl(nullptr, QString(), makeStubSession);
+    wl.setViewportSize(1000, 600);
+    const quint64 p0 = wl.activePaneId();
+    const quint64 p1 = wl.splitVertical(p0);
+    const quint64 p2 = wl.addColumn();
+
+    const QVariantList col0Panes =
+        wl.data(wl.index(0, 0), WorklaneModel::PanesRole).toList();
+    QCOMPARE(col0Panes.size(), 2);
+    QCOMPARE(col0Panes[0].toULongLong(), p0);
+    QCOMPARE(col0Panes[1].toULongLong(), p1);
+
+    QSignalSpy dataSpy(&wl, &QAbstractItemModel::dataChanged);
+    wl.setPaneTitle(p0, QStringLiteral("shell"));
+    wl.setPanePwd(p0, QStringLiteral("/tmp/a"));
+    wl.setPaneProcessName(p0, QStringLiteral("zsh"));
+    wl.setActivePane(p1);
+    wl.setActivePane(p2);
+    wl.setActivePane(p0);
+    wl.markPaneAlert(p1, true);
+    wl.clearPaneAlert(p1);
+    wl.toggleSplitZoom();
+    wl.unzoom();
+    wl.setSplitHeightRatio(0, 0, 0.4);
+    wl.setViewportSize(1200, 700);
+
+    for (const QList<QVariant> &args : dataSpy) {
+      const QList<int> roles = args.at(2).value<QList<int>>();
+      QVERIFY2(!roles.isEmpty(),
+               "Non-structural update must never emit unfiltered dataChanged");
+      QVERIFY2(!roles.contains(WorklaneModel::PanesRole),
+               "Non-structural update must never emit PanesRole");
+    }
+
+    dataSpy.clear();
+    const quint64 p3 = wl.splitVertical(p2);
+    QVERIFY(p3 != 0);
+    bool sawPanesRole = false;
+    for (const QList<QVariant> &args : dataSpy) {
+      const QList<int> roles = args.at(2).value<QList<int>>();
+      if (roles.contains(WorklaneModel::PanesRole)) {
+        sawPanesRole = true;
+      }
+    }
+    QVERIFY(sawPanesRole);
+  }
+
+  void testSidebarSuspendedWhenInactive() {
+    WorkspaceModel ws(nullptr, makeStubSession);
+    SidebarModel sidebar(&ws);
+    sidebar.setActive(false);
+
+    QSignalSpy resetSpy(&sidebar, &QAbstractItemModel::modelReset);
+    QSignalSpy rebuiltSpy(&sidebar, &SidebarModel::rebuilt);
+
+    WorklaneModel *tab0 = ws.createTab(QStringLiteral("Work"));
+    const quint64 p0 = tab0->activePaneId();
+    const quint64 p1 = tab0->splitVertical(p0);
+    const quint64 p2 = tab0->addColumn();
+    for (int i = 0; i < 10; ++i) {
+      tab0->setPaneTitle(p0, QStringLiteral("title-%1").arg(i));
+      tab0->setPanePwd(p0, QStringLiteral("/tmp/%1").arg(i));
+      tab0->setActivePane((i % 3 == 0) ? p0 : ((i % 3 == 1) ? p1 : p2));
+    }
+    QCOMPARE(resetSpy.count(), 0);
+    QCOMPARE(rebuiltSpy.count(), 0);
+
+    sidebar.setActive(true);
+    QCOMPARE(resetSpy.count(), 1);
+    QCOMPARE(rebuiltSpy.count(), 1);
+    QCOMPARE(sidebar.tabRowCount(), 1);
+    QCOMPARE(sidebar.laneRowCount(), 3);
+
+    // Toggling inactive->active with no workspace mutations does not rebuild.
+    sidebar.setActive(false);
+    sidebar.setActive(true);
+    QCOMPARE(resetSpy.count(), 1);
+    QCOMPARE(rebuiltSpy.count(), 1);
+  }
 };
 
 QTEST_MAIN(TestWorklaneModel)

@@ -57,8 +57,7 @@ Item {
                 continue
             }
             for (let r = 0; r < colItem.panes.length; ++r) {
-                const p = colItem.panes[r]
-                if (p && p.paneId === paneId) {
+                if (colItem.panes[r] === paneId) {
                     targetColItem = colItem
                     break
                 }
@@ -186,7 +185,7 @@ Item {
                     function focusPane(targetPaneId) {
                         for (let r = 0; r < paneRepeater.count; ++r) {
                             const p = paneRepeater.itemAt(r)
-                            if (p && p.paneData && p.paneData.paneId === targetPaneId) {
+                            if (p && p.paneId === targetPaneId) {
                                 p.focusTerminal()
                                 return true
                             }
@@ -207,14 +206,43 @@ Item {
                                 id: paneSlot
                                 required property int index
                                 required property var modelData
-                                readonly property var paneData: modelData
+                                readonly property var paneId: modelData
+                                readonly property var modelRef: canvasRoot.worklaneModel
+                                property var paneData: null
                                 readonly property bool paneVisible: paneData ? paneData.isVisible : true
-                                readonly property bool paneActive: paneData ? paneData.isActive : false
+                                readonly property bool paneActive: modelRef ? (modelRef.activePaneId === paneSlot.paneId) : false
                                 readonly property bool paneShowHeader: paneData ? paneData.showHeader : false
                                 readonly property bool paneShowBorder: paneData ? paneData.showBorder : false
                                 readonly property int paneHeightHint: paneData && paneData.computedHeight > 0
                                                                        ? paneData.computedHeight
                                                                        : Math.max(60, colDelegate.height)
+
+                                function refreshPaneData() {
+                                    const info = modelRef && paneId ? modelRef.paneInfo(paneId) : null
+                                    paneData = info && info.paneId ? info : null
+                                }
+
+                                Component.onCompleted: refreshPaneData()
+                                onPaneIdChanged: refreshPaneData()
+                                onModelRefChanged: refreshPaneData()
+
+                                Connections {
+                                    target: paneSlot.modelRef
+                                    function onPaneMetadataChanged(changedId) {
+                                        if (changedId === paneSlot.paneId) {
+                                            paneSlot.refreshPaneData()
+                                        }
+                                    }
+                                    function onAlertsChanged() {
+                                        paneSlot.refreshPaneData()
+                                    }
+                                    function onZoomChanged() {
+                                        paneSlot.refreshPaneData()
+                                    }
+                                    function onLayoutChanged() {
+                                        paneSlot.refreshPaneData()
+                                    }
+                                }
 
                                 visible: paneVisible
                                 Layout.fillWidth: true
@@ -263,9 +291,12 @@ Item {
                                         property real startY: 0
                                         property real startRatio: 0.5
                                         onPressed: function(mouse) {
-                                            const prevPane = colDelegate.panes[index - 1]
+                                            const prevPaneId = colDelegate.panes[index - 1]
+                                            const prevInfo = prevPaneId && canvasRoot.worklaneModel
+                                                             ? canvasRoot.worklaneModel.paneInfo(prevPaneId)
+                                                             : null
                                             startY = mapToItem(colDelegate, 0, mouse.y).y
-                                            startRatio = prevPane ? prevPane.heightRatio : 0.5
+                                            startRatio = prevInfo && prevInfo.paneId ? prevInfo.heightRatio : 0.5
                                         }
                                         onPositionChanged: function(mouse) {
                                             if (!pressed || !canvasRoot.worklaneModel || colDelegate.height <= 0) {
@@ -307,7 +338,7 @@ Item {
                                             bgOpacity: canvasRoot.controller.config.backgroundOpacity
                                             onHeaderClicked: {
                                                 const wl = canvasRoot.worklaneModel
-                                                const pid = paneData ? paneData.paneId : 0
+                                                const pid = paneSlot.paneId
                                                 const item = termItem
                                                 if (wl && pid !== 0) {
                                                     wl.setActivePane(pid)
@@ -319,7 +350,7 @@ Item {
                                             onSplitRightClicked: {
                                                 const root = canvasRoot
                                                 const wl = root.worklaneModel
-                                                const pid = paneData ? paneData.paneId : 0
+                                                const pid = paneSlot.paneId
                                                 const cIdx = colDelegate.index
                                                 if (wl && pid !== 0) {
                                                     wl.setActivePane(pid)
@@ -330,7 +361,7 @@ Item {
                                             onSplitDownClicked: {
                                                 const root = canvasRoot
                                                 const wl = root.worklaneModel
-                                                const pid = paneData ? paneData.paneId : 0
+                                                const pid = paneSlot.paneId
                                                 if (wl && pid !== 0) {
                                                     wl.setActivePane(pid)
                                                     wl.splitVertical(pid)
@@ -340,7 +371,7 @@ Item {
                                             onZoomClicked: {
                                                 const root = canvasRoot
                                                 const wl = root.worklaneModel
-                                                const pid = paneData ? paneData.paneId : 0
+                                                const pid = paneSlot.paneId
                                                 if (wl && pid !== 0) {
                                                     wl.setActivePane(pid)
                                                     wl.toggleSplitZoom()
@@ -350,7 +381,7 @@ Item {
                                             onCloseClicked: {
                                                 const root = canvasRoot
                                                 const wl = root.worklaneModel
-                                                const pid = paneData ? paneData.paneId : 0
+                                                const pid = paneSlot.paneId
                                                 if (wl && pid !== 0) {
                                                     wl.closePane(pid)
                                                     Qt.callLater(root.focusActivePane)
@@ -363,7 +394,7 @@ Item {
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
                                             worklaneModel: canvasRoot.worklaneModel
-                                            paneId: paneData ? paneData.paneId : 0
+                                            paneId: paneSlot.paneId
                                             actionRegistry: canvasRoot.controller ? canvasRoot.controller.actions : null
                                             fontFamily: canvasRoot.controller ? canvasRoot.controller.effectiveFontFamily : "monospace"
                                             fontSize: canvasRoot.controller ? canvasRoot.controller.effectiveFontSize : 11
@@ -376,14 +407,14 @@ Item {
                                             occluded: !paneVisible || colDelegate.isColumnOccluded
 
                                             onActiveFocusChanged: {
-                                                if (activeFocus && canvasRoot.worklaneModel && paneData) {
-                                                    canvasRoot.worklaneModel.setActivePane(paneData.paneId)
+                                                if (activeFocus && canvasRoot.worklaneModel && paneSlot.paneId) {
+                                                    canvasRoot.worklaneModel.setActivePane(paneSlot.paneId)
                                                 }
                                             }
                                             onContextMenuRequested: function(pos) {
                                                 const url = termItem.urlAt(pos.x, pos.y)
                                                 canvasRoot.contextMenuRequested(
-                                                    paneData ? paneData.paneId : 0, pos, url, termItem)
+                                                    paneSlot.paneId, pos, url, termItem)
                                             }
                                         }
                                     }

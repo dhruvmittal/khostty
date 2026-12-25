@@ -10,11 +10,7 @@ SidebarModel::SidebarModel(WorkspaceModel *workspace, QObject *parent)
     : QAbstractListModel(parent), m_workspace(workspace) {
   if (m_workspace) {
     connect(m_workspace, &WorkspaceModel::workspaceChanged, this,
-            &SidebarModel::rebuild);
-    connect(m_workspace, &WorkspaceModel::countChanged, this,
-            &SidebarModel::rebuild);
-    connect(m_workspace, &WorkspaceModel::currentIndexChanged, this,
-            &SidebarModel::rebuild);
+            &SidebarModel::scheduleRebuild);
   }
   rebuild();
 }
@@ -96,7 +92,27 @@ QString SidebarModel::resolveSemanticTitle(const QString &processName,
   return title.isEmpty() ? fallback : title;
 }
 
+void SidebarModel::setActive(bool active) {
+  if (m_active == active) {
+    return;
+  }
+  m_active = active;
+  emit activeChanged(m_active);
+  if (m_active && m_dirty) {
+    rebuild();
+  }
+}
+
+void SidebarModel::scheduleRebuild() {
+  if (!m_active) {
+    m_dirty = true;
+    return;
+  }
+  rebuild();
+}
+
 void SidebarModel::rebuild() {
+  m_dirty = false;
   beginResetModel();
   m_rows.clear();
   m_tabRowCount = 0;

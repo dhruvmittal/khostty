@@ -250,10 +250,10 @@ QVariantList WorklaneModel::buildPanesVariantList(int colIdx) const {
   if (colIdx < 0 || colIdx >= m_columns.size()) {
     return out;
   }
-  const int rCount = static_cast<int>(m_columns[colIdx].panes.size());
-  out.reserve(rCount);
-  for (int r = 0; r < rCount; ++r) {
-    out.append(buildPaneVariantMap(colIdx, r));
+  const auto &panes = m_columns[colIdx].panes;
+  out.reserve(panes.size());
+  for (const PaneEntry &pane : panes) {
+    out.append(pane.id);
   }
   return out;
 }
@@ -307,7 +307,6 @@ void WorklaneModel::setPaneTitle(quint64 paneId, const QString &title) {
     emit titleChanged(m_activeTitle);
   }
   emit paneMetadataChanged(paneId);
-  emitAllColumnsChanged();
 }
 
 void WorklaneModel::setPanePwd(quint64 paneId, const QString &pwd) {
@@ -317,7 +316,6 @@ void WorklaneModel::setPanePwd(quint64 paneId, const QString &pwd) {
   }
   entry->pwd = pwd;
   emit paneMetadataChanged(paneId);
-  emitAllColumnsChanged();
 }
 
 void WorklaneModel::setPaneProcessName(quint64 paneId,
@@ -328,7 +326,6 @@ void WorklaneModel::setPaneProcessName(quint64 paneId,
   }
   entry->processName = processName;
   emit paneMetadataChanged(paneId);
-  emitAllColumnsChanged();
 }
 
 int WorklaneModel::maxColumnWidth(int viewportW) {
@@ -507,7 +504,6 @@ void WorklaneModel::setRowHeights(int colIdx, const QList<int> &heights) {
   for (int i = 0; i < panes.size(); ++i) {
     panes[i].heightRatio = static_cast<double>(std::max(1, heights[i])) / total;
   }
-  emitAllColumnsChanged();
   emit layoutChanged();
 }
 
@@ -525,7 +521,6 @@ void WorklaneModel::setSplitHeightRatio(int colIdx, int rowIdx,
   const double clamped = std::clamp(newRatio, minR, pairSum - minR);
   panes[rowIdx].heightRatio = clamped;
   panes[rowIdx + 1].heightRatio = pairSum - clamped;
-  emitAllColumnsChanged();
   emit layoutChanged();
 }
 
@@ -575,14 +570,15 @@ void WorklaneModel::recomputeLayoutGeometry() {
 
 void WorklaneModel::updateCanvasLayout() {
   recomputeLayoutGeometry();
-  emitAllColumnsChanged();
+  emitAllColumnsChanged(
+      {WidthRatioRole, ComputedWidthRole, ComputedXRole, SeparatorXRole});
   emit layoutChanged();
 }
 
-void WorklaneModel::emitAllColumnsChanged() {
+void WorklaneModel::emitAllColumnsChanged(const QList<int> &roles) {
   if (!m_columns.isEmpty()) {
     emit dataChanged(index(0, 0),
-                     index(static_cast<int>(m_columns.size()) - 1, 0));
+                     index(static_cast<int>(m_columns.size()) - 1, 0), roles);
   }
 }
 
@@ -643,11 +639,12 @@ void WorklaneModel::wireSession(PaneEntry &entry) {
               [this, paneId](const QString &pwd) {
                 bool metaChanged = false;
                 if (PaneEntry *p = findPaneEntry(paneId)) {
-                  if (p->pwd != pwd) {
+                  const bool pwdDiff = (p->pwd != pwd);
+                  if (pwdDiff) {
                     p->pwd = pwd;
                     metaChanged = true;
                   }
-                  if (p->session) {
+                  if (p->session && (pwdDiff || p->processName.isEmpty())) {
                     const QString proc = p->session->processName();
                     if (p->processName != proc) {
                       p->processName = proc;
@@ -657,7 +654,6 @@ void WorklaneModel::wireSession(PaneEntry &entry) {
                 }
                 if (metaChanged) {
                   emit paneMetadataChanged(paneId);
-                  emitAllColumnsChanged();
                 }
               }));
   entry.connections.append(
@@ -817,10 +813,13 @@ DetachedPane WorklaneModel::detachPane(quint64 paneId) {
     endRemoveRows();
   } else {
     equalizeColumnLocked(loc.colIdx);
+    const QModelIndex colMi = index(loc.colIdx, 0);
+    emit dataChanged(colMi, colMi, {RowCountRole, PanesRole});
   }
 
   recomputeLayoutGeometry();
-  emitAllColumnsChanged();
+  emitAllColumnsChanged(
+      {WidthRatioRole, ComputedWidthRole, ComputedXRole, SeparatorXRole});
   emit layoutChanged();
   if (out.hasAlert) {
     emit alertsChanged();
@@ -888,7 +887,8 @@ void WorklaneModel::attachPaneAsColumn(DetachedPane pane, int colIndex) {
   wireSession(m_columns[insertIdx].panes.first());
 
   recomputeLayoutGeometry();
-  emitAllColumnsChanged();
+  emitAllColumnsChanged(
+      {WidthRatioRole, ComputedWidthRole, ComputedXRole, SeparatorXRole});
   emit layoutChanged();
   setActivePane(paneId);
 }
@@ -928,8 +928,11 @@ void WorklaneModel::attachPaneToColumn(DetachedPane pane, int colIndex,
   wireSession(col.panes[validRowIdx]);
 
   equalizeColumnLocked(validColIdx);
+  const QModelIndex colMi = index(validColIdx, 0);
+  emit dataChanged(colMi, colMi, {RowCountRole, PanesRole});
   recomputeLayoutGeometry();
-  emitAllColumnsChanged();
+  emitAllColumnsChanged(
+      {WidthRatioRole, ComputedWidthRole, ComputedXRole, SeparatorXRole});
   emit layoutChanged();
   setActivePane(paneId);
 }
@@ -1025,7 +1028,6 @@ void WorklaneModel::unzoom() {
     }
   }
   m_zoomedPaneId = 0;
-  emitAllColumnsChanged();
   emit zoomChanged(0);
   emit layoutChanged();
 }
@@ -1049,7 +1051,6 @@ void WorklaneModel::toggleSplitZoom() {
     col.panes[i].isZoomed = isTarget;
   }
   m_zoomedPaneId = m_activePaneId;
-  emitAllColumnsChanged();
   emit zoomChanged(m_zoomedPaneId);
   emit layoutChanged();
 }
@@ -1069,13 +1070,11 @@ void WorklaneModel::setActivePane(quint64 paneId) {
     if (clearedAlert) {
       emit alertsChanged();
     }
-    emitAllColumnsChanged();
     emit activePaneChanged(m_activePaneId);
     emit titleChanged(m_activeTitle);
     emit ensurePaneVisibleRequested(m_activePaneId);
   } else {
     m_activeTitle.clear();
-    emitAllColumnsChanged();
     emit activePaneChanged(0);
     emit titleChanged(m_activeTitle);
   }
@@ -1087,7 +1086,6 @@ void WorklaneModel::markPaneAlert(quint64 paneId, bool alert) {
     return;
   }
   entry->hasAlert = alert;
-  emitAllColumnsChanged();
   emit alertsChanged();
 }
 
