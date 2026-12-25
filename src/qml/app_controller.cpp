@@ -191,6 +191,22 @@ QStringList AppController::availableColorSchemes() const {
     return khostty::ColorScheme::availableSchemeNames();
 }
 
+QVariantList AppController::availableColorSchemePreviews() const {
+    QVariantList list;
+    const QStringList names = khostty::ColorScheme::availableSchemeNames();
+    list.reserve(names.size());
+    for (const QString& name : names) {
+        const khostty::ColorScheme s = khostty::ColorScheme::fromName(name);
+        QVariantMap m;
+        m.insert(QStringLiteral("name"), name);
+        m.insert(QStringLiteral("bg"), s.bg);
+        m.insert(QStringLiteral("fg"), s.fg);
+        m.insert(QStringLiteral("accent"), s.ansi[4]);
+        list.append(m);
+    }
+    return list;
+}
+
 QString AppController::effectiveFontFamily() const {
     return m_config->resolvedFontFamily();
 }

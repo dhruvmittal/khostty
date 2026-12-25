@@ -67,6 +67,7 @@ class AppController : public QObject {
     Q_PROPERTY(QColor accentColor READ accentColor NOTIFY themeChanged)
     Q_PROPERTY(bool isDark READ isDark NOTIFY themeChanged)
     Q_PROPERTY(QStringList availableColorSchemes READ availableColorSchemes CONSTANT)
+    Q_PROPERTY(QVariantList availableColorSchemePreviews READ availableColorSchemePreviews NOTIFY themeChanged)
     Q_PROPERTY(QString effectiveFontFamily READ effectiveFontFamily NOTIFY fontChanged)
     Q_PROPERTY(double effectiveFontSize READ effectiveFontSize NOTIFY fontChanged)
     Q_PROPERTY(double zoomDelta READ zoomDelta NOTIFY fontChanged)
@@ -121,6 +122,7 @@ public:
     [[nodiscard]] QColor accentColor() const { return m_accentColor; }
     [[nodiscard]] bool isDark() const { return m_scheme.isDark(); }
     [[nodiscard]] QStringList availableColorSchemes() const;
+    [[nodiscard]] QVariantList availableColorSchemePreviews() const;
     [[nodiscard]] QString effectiveFontFamily() const;
     [[nodiscard]] double effectiveFontSize() const;
     [[nodiscard]] double zoomDelta() const { return m_zoomDelta; }
