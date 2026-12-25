@@ -11,7 +11,6 @@ depends=(
     'libghostty-vt'
     'qt6-base'
     'qt6-declarative'
-    'qt6-shadertools'
     'qqc2-desktop-style'
     'kconfig'
     'kcolorscheme'
@@ -28,13 +27,15 @@ makedepends=(
     'ninja'
     'extra-cmake-modules'
     'pkgconf'
+    'qt6-shadertools'
 )
 
 build() {
     cd "${startdir}"
     cmake -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
-        -DCMAKE_INSTALL_PREFIX=/usr
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBUILD_TESTING=OFF
     cmake --build build
 }
 

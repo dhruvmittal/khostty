@@ -24,6 +24,10 @@ stdenv.mkDerivation (finalAttrs: {
       !(baseName == ".git" || baseName == "build" || baseName == "result");
   };
 
+  cmakeFlags = [
+    "-DBUILD_TESTING=OFF"
+  ];
+
   nativeBuildInputs = [
     cmake
     ninja
