@@ -103,7 +103,28 @@ private slots:
     QVERIFY(names.contains(QStringLiteral("Plasma")));
     QVERIFY(names.contains(QStringLiteral("Breeze Dark")));
     QVERIFY(names.contains(QStringLiteral("Catppuccin Mocha")));
+    QVERIFY(names.contains(QStringLiteral("Dracula")));
     QVERIFY(names.contains(QStringLiteral("Ghostty Default")));
+    QVERIFY(names.contains(QStringLiteral("Gruvbox Dark")));
+    QVERIFY(names.contains(QStringLiteral("Nord")));
+    QVERIFY(names.contains(QStringLiteral("Solarized Dark")));
+    QVERIFY(names.contains(QStringLiteral("Solarized Light")));
+    QVERIFY(names.contains(QStringLiteral("Tokyo Night")));
+
+    QCOMPARE(ColorScheme::fromName(QStringLiteral("Nord")).bg,
+             QColor(QStringLiteral("#2e3440")));
+    QCOMPARE(ColorScheme::fromName(QStringLiteral("Dracula")).bg,
+             QColor(QStringLiteral("#282a36")));
+    QCOMPARE(ColorScheme::fromName(QStringLiteral("Solarized Dark")).bg,
+             QColor(QStringLiteral("#002b36")));
+    QVERIFY(ColorScheme::fromName(QStringLiteral("Solarized Dark")).isDark());
+    QCOMPARE(ColorScheme::fromName(QStringLiteral("Solarized Light")).bg,
+             QColor(QStringLiteral("#fdf6e3")));
+    QVERIFY(!ColorScheme::fromName(QStringLiteral("Solarized Light")).isDark());
+    QCOMPARE(ColorScheme::fromName(QStringLiteral("Gruvbox Dark")).bg,
+             QColor(QStringLiteral("#282828")));
+    QCOMPARE(ColorScheme::fromName(QStringLiteral("Tokyo Night")).bg,
+             QColor(QStringLiteral("#1a1b26")));
 
     const ColorScheme mocha =
         ColorScheme::fromName(QStringLiteral("Catppuccin Mocha"));

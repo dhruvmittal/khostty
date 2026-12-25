@@ -29,6 +29,12 @@ struct ColorScheme {
   static ColorScheme breezeDark();
   static ColorScheme catppuccinMocha();
   static ColorScheme ghosttyDefault();
+  static ColorScheme nord();
+  static ColorScheme dracula();
+  static ColorScheme solarizedDark();
+  static ColorScheme solarizedLight();
+  static ColorScheme gruvboxDark();
+  static ColorScheme tokyoNight();
   static void applyOverrides(ColorScheme &scheme,
                              const QHash<QString, QColor> &overrides);
   static ColorScheme resolve(const KhosttyConfig &config);

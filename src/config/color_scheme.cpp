@@ -56,7 +56,13 @@ QStringList ColorScheme::availableSchemeNames() {
       QStringLiteral("Plasma"),
       QStringLiteral("Breeze Dark"),
       QStringLiteral("Catppuccin Mocha"),
+      QStringLiteral("Dracula"),
       QStringLiteral("Ghostty Default"),
+      QStringLiteral("Gruvbox Dark"),
+      QStringLiteral("Nord"),
+      QStringLiteral("Solarized Dark"),
+      QStringLiteral("Solarized Light"),
+      QStringLiteral("Tokyo Night"),
   };
 }
 
@@ -147,6 +153,180 @@ ColorScheme ColorScheme::ghosttyDefault() {
   return s;
 }
 
+ColorScheme ColorScheme::nord() {
+  ColorScheme s;
+  s.name = QStringLiteral("Nord");
+  s.bg = QColor(QStringLiteral("#2e3440"));
+  s.fg = QColor(QStringLiteral("#d8dee9"));
+  s.cursor = QColor(QStringLiteral("#d8dee9"));
+  s.selectionBg = QColor(QStringLiteral("#434c5e"));
+  s.selectionFg = QColor(QStringLiteral("#eceff4"));
+  s.ansi = {{
+      QColor(QStringLiteral("#3b4252")), // 0
+      QColor(QStringLiteral("#bf616a")), // 1
+      QColor(QStringLiteral("#a3be8c")), // 2
+      QColor(QStringLiteral("#ebcb8b")), // 3
+      QColor(QStringLiteral("#81a1c1")), // 4
+      QColor(QStringLiteral("#b48ead")), // 5
+      QColor(QStringLiteral("#88c0d0")), // 6
+      QColor(QStringLiteral("#e5e9f0")), // 7
+      QColor(QStringLiteral("#4c566a")), // 8
+      QColor(QStringLiteral("#bf616a")), // 9
+      QColor(QStringLiteral("#a3be8c")), // 10
+      QColor(QStringLiteral("#ebcb8b")), // 11
+      QColor(QStringLiteral("#81a1c1")), // 12
+      QColor(QStringLiteral("#b48ead")), // 13
+      QColor(QStringLiteral("#8fbcbb")), // 14
+      QColor(QStringLiteral("#eceff4")), // 15
+  }};
+  return s;
+}
+
+ColorScheme ColorScheme::dracula() {
+  ColorScheme s;
+  s.name = QStringLiteral("Dracula");
+  s.bg = QColor(QStringLiteral("#282a36"));
+  s.fg = QColor(QStringLiteral("#f8f8f2"));
+  s.cursor = QColor(QStringLiteral("#f8f8f2"));
+  s.selectionBg = QColor(QStringLiteral("#44475a"));
+  s.selectionFg = QColor(QStringLiteral("#f8f8f2"));
+  s.ansi = {{
+      QColor(QStringLiteral("#21222c")), // 0
+      QColor(QStringLiteral("#ff5555")), // 1
+      QColor(QStringLiteral("#50fa7b")), // 2
+      QColor(QStringLiteral("#f1fa8c")), // 3
+      QColor(QStringLiteral("#bd93f9")), // 4
+      QColor(QStringLiteral("#ff79c6")), // 5
+      QColor(QStringLiteral("#8be9fd")), // 6
+      QColor(QStringLiteral("#f8f8f2")), // 7
+      QColor(QStringLiteral("#6272a4")), // 8
+      QColor(QStringLiteral("#ff6e6e")), // 9
+      QColor(QStringLiteral("#69ff94")), // 10
+      QColor(QStringLiteral("#ffffa5")), // 11
+      QColor(QStringLiteral("#d6acff")), // 12
+      QColor(QStringLiteral("#ff92df")), // 13
+      QColor(QStringLiteral("#a4ffff")), // 14
+      QColor(QStringLiteral("#ffffff")), // 15
+  }};
+  return s;
+}
+
+ColorScheme ColorScheme::solarizedDark() {
+  ColorScheme s;
+  s.name = QStringLiteral("Solarized Dark");
+  s.bg = QColor(QStringLiteral("#002b36"));
+  s.fg = QColor(QStringLiteral("#839496"));
+  s.cursor = QColor(QStringLiteral("#93a1a1"));
+  s.selectionBg = QColor(QStringLiteral("#073642"));
+  s.selectionFg = QColor(QStringLiteral("#93a1a1"));
+  s.ansi = {{
+      QColor(QStringLiteral("#073642")), // 0
+      QColor(QStringLiteral("#dc322f")), // 1
+      QColor(QStringLiteral("#859900")), // 2
+      QColor(QStringLiteral("#b58900")), // 3
+      QColor(QStringLiteral("#268bd2")), // 4
+      QColor(QStringLiteral("#d33682")), // 5
+      QColor(QStringLiteral("#2aa198")), // 6
+      QColor(QStringLiteral("#eee8d5")), // 7
+      QColor(QStringLiteral("#002b36")), // 8
+      QColor(QStringLiteral("#cb4b16")), // 9
+      QColor(QStringLiteral("#586e75")), // 10
+      QColor(QStringLiteral("#657b83")), // 11
+      QColor(QStringLiteral("#839496")), // 12
+      QColor(QStringLiteral("#6c71c4")), // 13
+      QColor(QStringLiteral("#93a1a1")), // 14
+      QColor(QStringLiteral("#fdf6e3")), // 15
+  }};
+  return s;
+}
+
+ColorScheme ColorScheme::solarizedLight() {
+  ColorScheme s;
+  s.name = QStringLiteral("Solarized Light");
+  s.bg = QColor(QStringLiteral("#fdf6e3"));
+  s.fg = QColor(QStringLiteral("#657b83"));
+  s.cursor = QColor(QStringLiteral("#586e75"));
+  s.selectionBg = QColor(QStringLiteral("#eee8d5"));
+  s.selectionFg = QColor(QStringLiteral("#586e75"));
+  s.ansi = {{
+      QColor(QStringLiteral("#073642")), // 0
+      QColor(QStringLiteral("#dc322f")), // 1
+      QColor(QStringLiteral("#859900")), // 2
+      QColor(QStringLiteral("#b58900")), // 3
+      QColor(QStringLiteral("#268bd2")), // 4
+      QColor(QStringLiteral("#d33682")), // 5
+      QColor(QStringLiteral("#2aa198")), // 6
+      QColor(QStringLiteral("#eee8d5")), // 7
+      QColor(QStringLiteral("#002b36")), // 8
+      QColor(QStringLiteral("#cb4b16")), // 9
+      QColor(QStringLiteral("#586e75")), // 10
+      QColor(QStringLiteral("#657b83")), // 11
+      QColor(QStringLiteral("#839496")), // 12
+      QColor(QStringLiteral("#6c71c4")), // 13
+      QColor(QStringLiteral("#93a1a1")), // 14
+      QColor(QStringLiteral("#fdf6e3")), // 15
+  }};
+  return s;
+}
+
+ColorScheme ColorScheme::gruvboxDark() {
+  ColorScheme s;
+  s.name = QStringLiteral("Gruvbox Dark");
+  s.bg = QColor(QStringLiteral("#282828"));
+  s.fg = QColor(QStringLiteral("#ebdbb2"));
+  s.cursor = QColor(QStringLiteral("#ebdbb2"));
+  s.selectionBg = QColor(QStringLiteral("#504945"));
+  s.selectionFg = QColor(QStringLiteral("#ebdbb2"));
+  s.ansi = {{
+      QColor(QStringLiteral("#282828")), // 0
+      QColor(QStringLiteral("#cc241d")), // 1
+      QColor(QStringLiteral("#98971a")), // 2
+      QColor(QStringLiteral("#d79921")), // 3
+      QColor(QStringLiteral("#458588")), // 4
+      QColor(QStringLiteral("#b16286")), // 5
+      QColor(QStringLiteral("#689d6a")), // 6
+      QColor(QStringLiteral("#a89984")), // 7
+      QColor(QStringLiteral("#928374")), // 8
+      QColor(QStringLiteral("#fb4934")), // 9
+      QColor(QStringLiteral("#b8bb26")), // 10
+      QColor(QStringLiteral("#fabd2f")), // 11
+      QColor(QStringLiteral("#83a598")), // 12
+      QColor(QStringLiteral("#d3869b")), // 13
+      QColor(QStringLiteral("#8ec07c")), // 14
+      QColor(QStringLiteral("#ebdbb2")), // 15
+  }};
+  return s;
+}
+
+ColorScheme ColorScheme::tokyoNight() {
+  ColorScheme s;
+  s.name = QStringLiteral("Tokyo Night");
+  s.bg = QColor(QStringLiteral("#1a1b26"));
+  s.fg = QColor(QStringLiteral("#c0caf5"));
+  s.cursor = QColor(QStringLiteral("#c0caf5"));
+  s.selectionBg = QColor(QStringLiteral("#33467c"));
+  s.selectionFg = QColor(QStringLiteral("#c0caf5"));
+  s.ansi = {{
+      QColor(QStringLiteral("#15161e")), // 0
+      QColor(QStringLiteral("#f7768e")), // 1
+      QColor(QStringLiteral("#9ece6a")), // 2
+      QColor(QStringLiteral("#e0af68")), // 3
+      QColor(QStringLiteral("#7aa2f7")), // 4
+      QColor(QStringLiteral("#bb9af7")), // 5
+      QColor(QStringLiteral("#7dcfff")), // 6
+      QColor(QStringLiteral("#a9b1d6")), // 7
+      QColor(QStringLiteral("#414868")), // 8
+      QColor(QStringLiteral("#f7768e")), // 9
+      QColor(QStringLiteral("#9ece6a")), // 10
+      QColor(QStringLiteral("#e0af68")), // 11
+      QColor(QStringLiteral("#7aa2f7")), // 12
+      QColor(QStringLiteral("#bb9af7")), // 13
+      QColor(QStringLiteral("#7dcfff")), // 14
+      QColor(QStringLiteral("#c0caf5")), // 15
+  }};
+  return s;
+}
+
 ColorScheme ColorScheme::fromPlasma() {
   // Use Window role so the terminal background seamlessly matches KWin's
   // titlebar and dark Plasma themes (e.g. Nord #2e3440, Breeze Dark #232629)
@@ -223,6 +403,22 @@ ColorScheme ColorScheme::fromName(const QString &name,
   } else if (lower == QLatin1String("ghostty default") ||
              lower == QLatin1String("ghosttydefault")) {
     s = ghosttyDefault();
+  } else if (lower == QLatin1String("nord")) {
+    s = nord();
+  } else if (lower == QLatin1String("dracula")) {
+    s = dracula();
+  } else if (lower == QLatin1String("solarized dark") ||
+             lower == QLatin1String("solarizeddark")) {
+    s = solarizedDark();
+  } else if (lower == QLatin1String("solarized light") ||
+             lower == QLatin1String("solarizedlight")) {
+    s = solarizedLight();
+  } else if (lower == QLatin1String("gruvbox dark") ||
+             lower == QLatin1String("gruvboxdark")) {
+    s = gruvboxDark();
+  } else if (lower == QLatin1String("tokyo night") ||
+             lower == QLatin1String("tokyonight")) {
+    s = tokyoNight();
   } else {
     s = fromPlasma();
   }
