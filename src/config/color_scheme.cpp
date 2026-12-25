@@ -148,13 +148,16 @@ ColorScheme ColorScheme::ghosttyDefault() {
 }
 
 ColorScheme ColorScheme::fromPlasma() {
-  const KColorScheme viewScheme(QPalette::Active, KColorScheme::View);
+  // Use Window role so the terminal background seamlessly matches KWin's
+  // titlebar and dark Plasma themes (e.g. Nord #2e3440, Breeze Dark #232629)
+  // rather than lighter View card surfaces (e.g. #3b4252).
+  const KColorScheme windowScheme(QPalette::Active, KColorScheme::Window);
   const KColorScheme selScheme(QPalette::Active, KColorScheme::Selection);
 
   ColorScheme s;
   s.name = QStringLiteral("Plasma");
-  s.bg = viewScheme.background(KColorScheme::NormalBackground).color();
-  s.fg = viewScheme.foreground(KColorScheme::NormalText).color();
+  s.bg = windowScheme.background(KColorScheme::NormalBackground).color();
+  s.fg = windowScheme.foreground(KColorScheme::NormalText).color();
   s.cursor = s.fg;
   s.selectionBg = selScheme.background(KColorScheme::NormalBackground).color();
   s.selectionFg = selScheme.foreground(KColorScheme::NormalText).color();
