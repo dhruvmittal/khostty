@@ -1,23 +1,13 @@
 {
-  description = "Khostty: A native KDE Plasma 6 terminal emulator powered by libghostty";
+  description = "Khostty: A native KDE Plasma 6 terminal emulator powered by libghostty-vt";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    ghostty = {
-      url = "github:ghostty-org/ghostty/v1.4.0";
-      flake = false;
-    };
-    zig = {
-      url = "github:mitchellh/zig-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
   outputs = {
     self,
     nixpkgs,
-    ghostty,
-    zig,
     ...
   }: let
     systems = ["x86_64-linux" "aarch64-linux"];
@@ -25,57 +15,63 @@
       nixpkgs.lib.genAttrs systems (system:
         f system (import nixpkgs {
           inherit system;
-          config.allowUnfree = true;
         }));
+    mkBundledFonts = pkgs:
+      pkgs.runCommand "khostty-bundled-fonts" {} ''
+        mkdir -p "$out"
+        for f in Regular Bold Italic BoldItalic; do
+          src="$(find "${pkgs.jetbrains-mono}/share/fonts" -name "JetBrainsMono-''${f}.ttf" | head -n 1)"
+          if [ -n "$src" ]; then
+            ln -s "$src" "$out/"
+          fi
+        done
+        sym="$(find "${pkgs.nerd-fonts.symbols-only}/share/fonts" -name "SymbolsNerdFontMono-Regular.ttf" | head -n 1)"
+        if [ -n "$sym" ]; then
+          ln -s "$sym" "$out/"
+        fi
+      '';
   in {
     packages = forAllSystems (system: pkgs: let
-      zig_0_17 = zig.packages.${system}."0.17.0";
-
-      libghostty-bridge = pkgs.callPackage ./nix/libghostty-bridge.nix {
-        ghosttySource = ghostty;
-        inherit zig_0_17;
-      };
-
-      khostty = pkgs.callPackage ./nix/khostty.nix {
-        inherit libghostty-bridge;
-      };
+      khostty = pkgs.callPackage ./nix/khostty.nix {};
     in {
-      inherit libghostty-bridge khostty;
+      inherit khostty;
       default = khostty;
     });
 
+    checks = forAllSystems (system: pkgs: let
+      khostty = self.packages.${system}.khostty;
+      bundledFonts = mkBundledFonts pkgs;
+    in {
+      khostty-tests = khostty.overrideAttrs (old: {
+        pname = "khostty-tests";
+        cmakeFlags = ["-DBUILD_TESTING=ON"];
+        doCheck = true;
+        checkPhase = ''
+          runHook preCheck
+          export HOME="$TMPDIR"
+          export XDG_RUNTIME_DIR="$TMPDIR"
+          export QT_QPA_PLATFORM=offscreen
+          export QT_QUICK_CONTROLS_STYLE=Basic
+          export KHOSTTY_BUNDLED_FONTS_DIR="${bundledFonts}"
+          ctest --output-on-failure
+          runHook postCheck
+        '';
+      });
+    });
+
     devShells = forAllSystems (system: pkgs: let
-      zig_0_17 = zig.packages.${system}."0.17.0";
-      libghostty-bridge = self.packages.${system}.libghostty-bridge;
+      bundledFonts = mkBundledFonts pkgs;
     in {
       default = pkgs.mkShell {
-        nativeBuildInputs = [
-          pkgs.cmake
-          pkgs.ninja
-          pkgs.pkg-config
-          zig_0_17
-          pkgs.kdePackages.extra-cmake-modules
-          pkgs.kdePackages.wrapQtAppsHook
+        inputsFrom = [self.packages.${system}.khostty];
+        packages = [
+          pkgs.mold
+          pkgs.ccache
         ];
-        buildInputs = [
-          pkgs.kdePackages.qtbase
-          pkgs.kdePackages.qtwayland
-          pkgs.kdePackages.breeze
-          pkgs.kdePackages.breeze-icons
-          pkgs.kdePackages.plasma-integration
-          pkgs.kdePackages.kxmlgui
-          pkgs.kdePackages.kconfig
-          pkgs.kdePackages.kconfigwidgets
-          pkgs.kdePackages.kwidgetsaddons
-          pkgs.kdePackages.kcoreaddons
-          pkgs.kdePackages.ki18n
-          pkgs.kdePackages.kwindowsystem
-          pkgs.kdePackages.knotifications
-          libghostty-bridge
-        ];
-        GHOSTTY_PREFIX = "${libghostty-bridge}";
-        GHOSTTY_RESOURCES_DIR = "${libghostty-bridge}/share/ghostty";
-        TERMINFO_DIRS = "${libghostty-bridge}/share/terminfo";
+        shellHook = ''
+          export KHOSTTY_BUNDLED_FONTS_DIR="${bundledFonts}"
+          export CMAKE_CXX_COMPILER_LAUNCHER="''${CMAKE_CXX_COMPILER_LAUNCHER:-ccache}"
+        '';
       };
     });
   };
