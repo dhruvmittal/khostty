@@ -43,7 +43,7 @@ int main(int argc, char* argv[]) {
     KAboutData aboutData(
         QStringLiteral("khostty"),
         i18n("Khostty"),
-        QStringLiteral("0.2.0"),
+        QStringLiteral("0.3.0"),
         i18n("A native KDE Plasma 6 terminal emulator powered by libghostty-vt"),
         KAboutLicense::MIT,
         i18n("(c) 2026 Khostty Developers")

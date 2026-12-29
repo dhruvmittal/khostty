@@ -42,7 +42,7 @@ struct TerminalSession::PendingEvent {
 namespace {
 
 constexpr const char* kTerminfoName = "xterm-256color";
-constexpr const char* kXtVersion = "khostty 0.2.0";
+constexpr const char* kXtVersion = "khostty 0.3.0";
 
 bool isTextMime(const GhosttyString& mime) {
     if (!mime.ptr || mime.len == 0) {

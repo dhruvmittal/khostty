@@ -1,6 +1,6 @@
 # Maintainer: Dhruv <dhruv@example.com>
 pkgname=khostty
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="A native KDE Plasma 6 terminal emulator powered by libghostty-vt"
 arch=('x86_64' 'aarch64')
